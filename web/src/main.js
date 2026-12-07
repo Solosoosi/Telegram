@@ -1192,6 +1192,14 @@ function initAI() {
 let dialogProvider = "gemini";
 let geminiModels = null; // models the Gemini key can use, after "Check key"
 
+/**
+ * A pasted key, without what copying tends to drag along: spaces, line breaks, quotes and the
+ * invisible direction marks that phones and right-to-left pages add around Latin text.
+ */
+function cleanKey(value) {
+  return String(value || "").replace(/[\s\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF"'`«»]/g, "");
+}
+
 function settingsError(msg) {
   const err = $("#ai-settings .form-error");
   err.textContent = msg || "";
@@ -1239,7 +1247,7 @@ function openAISettings() {
 }
 
 /** Ask Google which models the key can use. Returns false (and shows why) when the key doesn't work. */
-async function checkGeminiKey(key = $("#gemini-key").value.trim() || state.keys.gemini) {
+async function checkGeminiKey(key = cleanKey($("#gemini-key").value) || state.keys.gemini) {
   const out = $("#gemini-check-result");
   if (!key) {
     settingsError(t("aiset.needKey"));
@@ -1268,9 +1276,10 @@ async function checkGeminiKey(key = $("#gemini-key").value.trim() || state.keys.
 
 async function saveAISettings() {
   settingsError("");
-  const typed = { anthropic: $("#ai-key").value.trim(), gemini: $("#gemini-key").value.trim() };
+  const typed = { anthropic: cleanKey($("#ai-key").value), gemini: cleanKey($("#gemini-key").value) };
   if (typed.anthropic && !/^sk-ant-[\w-]{10,}$/.test(typed.anthropic)) return settingsError(t("aiset.bad"));
-  if (typed.gemini && !/^[\w-]{30,}$/.test(typed.gemini)) return settingsError(t("aiset.badGemini"));
+  // Google issues both the classic "AIza…" keys and newer "AQ.…" keys; the real check is asking Google.
+  if (typed.gemini && !/^[\w.-]{20,}$/.test(typed.gemini)) return settingsError(t("aiset.badGemini"));
   if (!typed[dialogProvider] && !state.keys[dialogProvider]) return settingsError(t("aiset.needKey"));
   // A new Gemini key is checked first (free), which also gives the automatic model choice.
   if (dialogProvider === "gemini" && !geminiModels && (typed.gemini || !state.settings.ai.geminiResolved)) {
