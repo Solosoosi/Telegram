@@ -11,6 +11,7 @@
     "start": "vite build --logLevel error && vite preview --open"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0",
     "big-integer": "^1.6.52",
     "exceljs": "^4.4.0",
     "telegram": "^2.26.22"

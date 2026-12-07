@@ -7,6 +7,7 @@
 //   latestId(channel)           -> Promise<number>
 //   onNewMessage(cb)            -> unsubscribe fn; cb(message, peerId)
 import { buildRecord, channelSource, KeywordMatcher } from "./core.js";
+import { t } from "./i18n.js";
 
 export const MODES = ["both", "history", "live"];
 
@@ -55,8 +56,8 @@ export class Collector {
     let doHistory = p.mode !== "live";
     let doLive = p.mode !== "history";
     if (doLive && p.end.getTime() <= Date.now()) {
-      if (p.mode === "live") throw new Error("Live mode needs an end date in the future.");
-      this.h.onLog("info", "End date is in the past - collecting history only.");
+      if (p.mode === "live") throw new Error(t("col.liveFuture"));
+      this.h.onLog("info", t("col.historyOnly"));
       doLive = false;
     }
     this.matcher = new KeywordMatcher(p.keywords, p.options);
@@ -77,12 +78,12 @@ export class Collector {
         this.h.onChannel(state);
       } catch (err) {
         this.summary.failed.push(ref);
-        this.h.onLog("warn", `Could not find channel "${ref}": ${err.message || err}`);
-        this.h.onChannel({ ref, title: ref, failed: true, status: "not found", error: String(err.message || err) });
+        this.h.onLog("warn", t("col.notFound", { ref, error: humanError(err) }));
+        this.h.onChannel({ ref, title: ref, failed: true, status: "not found", error: humanError(err) });
       }
     }
     this.summary.channels = channels;
-    if (!channels.length) throw new Error("None of the channels could be found. Check the channel list.");
+    if (!channels.length) throw new Error(t("col.noneFound"));
     const byPeer = new Map(channels.map((c) => [String(c.peerId), c]));
 
     // 2. Live handler first, so nothing posted during the history pass is missed
@@ -98,7 +99,7 @@ export class Collector {
             this.h.onChannel(ch);
           }
         } catch (err) {
-          this.h.onLog("warn", `Failed to process a live message: ${err.message || err}`);
+          this.h.onLog("warn", t("col.liveFailed", { error: err.message || err }));
         }
       });
     }
@@ -163,7 +164,7 @@ export class Collector {
     } catch (err) {
       ch.status = "error";
       ch.error = humanError(err);
-      this.h.onLog("warn", `${ch.title}: ${ch.error} (partial results kept)`);
+      this.h.onLog("warn", t("col.partial", { title: ch.title, error: ch.error }));
     }
     this.h.onChannel(ch);
   }
@@ -178,7 +179,7 @@ export class Collector {
       }
       this.h.onChannel(ch);
     } catch (err) {
-      this.h.onLog("warn", `${ch.title}: polling failed - ${humanError(err)}`);
+      this.h.onLog("warn", t("col.pollFailed", { title: ch.title, error: humanError(err) }));
     }
   }
 }
@@ -187,8 +188,8 @@ export function humanError(err) {
   const msg = err?.errorMessage || err?.message || String(err);
   if (/FLOOD/i.test(msg)) {
     const s = err?.seconds ? ` (${err.seconds}s)` : "";
-    return `Telegram rate limit${s} - try again later`;
+    return t("col.flood", { s });
   }
-  if (/CHANNEL_PRIVATE|CHAT_ADMIN_REQUIRED/.test(msg)) return "No access to this channel (join it first)";
+  if (/CHANNEL_PRIVATE|CHAT_ADMIN_REQUIRED/.test(msg)) return t("col.noAccess");
   return msg;
 }

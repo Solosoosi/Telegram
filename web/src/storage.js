@@ -1,4 +1,5 @@
 // Credentials & settings storage. Nothing here ever leaves the browser.
+import { t } from "./i18n.js";
 //
 // - "Remember on this device": credentials + login session are encrypted with a passphrase
 //   (PBKDF2-SHA256, 310k iterations -> AES-256-GCM) and stored in localStorage.
@@ -64,7 +65,7 @@ export async function decryptJSON(blob, passphrase) {
     const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(iv) }, key, unb64(ct));
     return JSON.parse(dec.decode(pt));
   } catch {
-    throw new Error("Wrong passphrase");
+    throw new Error(t("vault.wrong"));
   }
 }
 
@@ -76,7 +77,7 @@ export const vault = {
   },
   async open(passphrase) {
     const blob = safeGet(localStorage, VAULT_KEY);
-    if (!blob) throw new Error("Nothing saved on this device");
+    if (!blob) throw new Error(t("vault.empty"));
     return decryptJSON(blob, passphrase);
   },
   clear: () => safeRemove(localStorage, VAULT_KEY),
@@ -103,13 +104,21 @@ export const DEFAULT_SETTINGS = {
   options: { match: "any", caseSensitive: false, wholeWord: false, searchInLinks: true },
   mode: "both",
   pollSeconds: 30,
+  ai: { lang: "he", length: "medium" },
+  daily: { enabled: false, time: "08:00", send: true, excel: false, ai: true, enabledAt: null },
 };
 
 export const settingsStore = {
   load() {
     try {
       const s = JSON.parse(safeGet(localStorage, SETTINGS_KEY) || "{}");
-      return { ...DEFAULT_SETTINGS, ...s, options: { ...DEFAULT_SETTINGS.options, ...(s.options || {}) } };
+      return {
+        ...structuredClone(DEFAULT_SETTINGS),
+        ...s,
+        options: { ...DEFAULT_SETTINGS.options, ...(s.options || {}) },
+        ai: { ...DEFAULT_SETTINGS.ai, ...(s.ai || {}) },
+        daily: { ...DEFAULT_SETTINGS.daily, ...(s.daily || {}) },
+      };
     } catch {
       return structuredClone(DEFAULT_SETTINGS);
     }
@@ -120,10 +129,10 @@ export const settingsStore = {
 // ---------------------------------------------------------------- credentials file
 export function validateCredentials({ apiId, apiHash, phone }) {
   const problems = [];
-  if (!/^\d{3,12}$/.test(String(apiId || "").trim())) problems.push("api_id must be a number (e.g. 1234567).");
-  if (!/^[0-9a-f]{32}$/i.test(String(apiHash || "").trim())) problems.push("api_hash must be the 32-character code from my.telegram.org.");
+  if (!/^\d{3,12}$/.test(String(apiId || "").trim())) problems.push(t("cred.errApiId"));
+  if (!/^[0-9a-f]{32}$/i.test(String(apiHash || "").trim())) problems.push(t("cred.errApiHash"));
   const p = normalizePhone(phone);
-  if (!/^\+?\d{7,15}$/.test(p)) problems.push("Phone must be in international format, e.g. +972501234567.");
+  if (!/^\+?\d{7,15}$/.test(p)) problems.push(t("cred.errPhone"));
   return problems;
 }
 
@@ -158,3 +167,16 @@ export function credentialsFileText({ apiId, apiHash, phone }) {
     "",
   ].join("\n");
 }
+
+// ---------------------------------------------------------------- daily report state
+const DAILY_KEY = "tgscraper.daily.v1";
+export const dailyStore = {
+  load() {
+    try {
+      return JSON.parse(safeGet(localStorage, DAILY_KEY) || "{}") || {};
+    } catch {
+      return {};
+    }
+  },
+  save: (d) => safeSet(localStorage, DAILY_KEY, JSON.stringify(d)),
+};

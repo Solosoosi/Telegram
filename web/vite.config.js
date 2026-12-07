@@ -2,14 +2,15 @@ import { defineConfig } from "vite";
 import { nodePolyfills } from "vite-plugin-node-polyfills";
 
 // Strict Content-Security-Policy for the production build: scripts only from this site,
-// network connections only to Telegram's own WebSocket servers.
+// network connections only to Telegram's own WebSocket servers and, for AI summaries,
+// the Anthropic API.
 const CSP = [
   "default-src 'self'",
   "script-src 'self'",
   "style-src 'self'",
   "img-src 'self' data: blob:",
   "font-src 'self'",
-  "connect-src 'self' wss://*.web.telegram.org",
+  "connect-src 'self' wss://*.web.telegram.org https://api.anthropic.com",
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'none'",

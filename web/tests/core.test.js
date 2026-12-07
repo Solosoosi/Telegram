@@ -1,10 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import ExcelJS from "exceljs";
+import { setLang } from "../src/i18n.js";
 import { Collector } from "../src/collector.js";
 import { buildRecord, extractLinks, KeywordMatcher, messageLink, parseChannelRef } from "../src/core.js";
 import { DemoService } from "../src/demo.js";
 import { buildWorkbook, excelLocalDate, safeSheetName } from "../src/excel.js";
 import { credentialsFileText, decryptJSON, encryptJSON, parseCredentialsFile, validateCredentials } from "../src/storage.js";
+
+// These tests check the English texts; Hebrew has its own tests (hebrew.test.js).
+beforeEach(() => setLang("en", { persist: false }));
 
 const channel = (username = "newschan", id = 1234567890, title = "News Channel") => ({
   entity: { className: "Channel", id, title, username },

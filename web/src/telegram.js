@@ -6,6 +6,7 @@ import { NewMessage } from "telegram/events/index.js";
 import { getPeerId } from "telegram/Utils.js";
 import bigInt from "big-integer";
 import { displayName, entityUsername, parseChannelRef } from "./core.js";
+import { t } from "./i18n.js";
 
 // Errors where asking again won't help -> abort the sign-in flow
 const FATAL_AUTH = /API_ID|PHONE_NUMBER_(INVALID|BANNED|FLOOD)|PHONE_PASSWORD_FLOOD|AUTH_RESTART|FLOOD/;
@@ -33,9 +34,7 @@ export class TelegramService {
   async connect(timeoutMs = 25000) {
     let timer;
     const timeout = new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(
-        "Couldn't reach Telegram. Check your internet connection (Telegram may be blocked on this network) and try again.",
-      )), timeoutMs);
+      timer = setTimeout(() => reject(new Error(t("tg.unreachable"))), timeoutMs);
     });
     try {
       await Promise.race([this.client.connect(), timeout]);
@@ -69,7 +68,7 @@ export class TelegramService {
 
   async me() {
     const me = await this.client.getMe();
-    return { name: displayName(me) || (me.username ? `@${me.username}` : "you"), username: me.username || "" };
+    return { name: displayName(me) || (me.username ? `@${me.username}` : t("tg.you")), username: me.username || "" };
   }
 
   async logout() {
@@ -114,7 +113,7 @@ export class TelegramService {
 
   async resolve(ref) {
     const parsed = parseChannelRef(ref);
-    if (parsed.type === "invalid") throw new Error("not a valid @username, t.me link or channel ID");
+    if (parsed.type === "invalid") throw new Error(t("col.invalidRef"));
     if (parsed.type === "username") return this._info(await this.client.getEntity(parsed.value), ref);
     // Numeric IDs are only known to the client after the dialog list was loaded.
     const id = bigInt(parsed.value);
@@ -142,6 +141,22 @@ export class TelegramService {
     return m?.id || 0;
   }
 
+  /**
+   * Send text to the user's own "Saved Messages" chat.
+   * @param {{text:string, entities:{type:'bold'|'link', offset:number, length:number, url?:string}[]}[]} parts
+   *        already split to Telegram's size limit (see digest.toTelegramParts)
+   */
+  async sendToSaved(parts) {
+    for (const part of parts) {
+      const formattingEntities = part.entities.map((e) =>
+        e.type === "link"
+          ? new Api.MessageEntityTextUrl({ offset: e.offset, length: e.length, url: e.url })
+          : new Api.MessageEntityBold({ offset: e.offset, length: e.length }),
+      );
+      await this.client.sendMessage("me", { message: part.text, formattingEntities, linkPreview: false });
+    }
+  }
+
   onNewMessage(cb) {
     const event = new NewMessage({});
     const handler = (e) => {
@@ -155,14 +170,14 @@ export class TelegramService {
 
 export function friendlyAuthError(msg) {
   const map = [
-    [/API_ID_INVALID|API_ID_PUBLISHED_FLOOD/, "Telegram rejected the api_id / api_hash. Copy them again from my.telegram.org."],
-    [/PHONE_NUMBER_INVALID/, "That phone number isn't valid. Use international format, e.g. +972501234567."],
-    [/PHONE_NUMBER_BANNED/, "This phone number is banned by Telegram."],
-    [/PHONE_CODE_INVALID/, "Wrong code - please check and try again."],
-    [/PHONE_CODE_EXPIRED/, "The code expired. Start the login again to get a new one."],
-    [/PASSWORD_HASH_INVALID/, "Wrong 2-step verification password - try again."],
-    [/FLOOD/, "Too many attempts. Telegram asks you to wait before trying again."],
+    [/API_ID_INVALID|API_ID_PUBLISHED_FLOOD/, "tg.apiId"],
+    [/PHONE_NUMBER_INVALID/, "tg.phoneInvalid"],
+    [/PHONE_NUMBER_BANNED/, "tg.phoneBanned"],
+    [/PHONE_CODE_INVALID/, "tg.codeInvalid"],
+    [/PHONE_CODE_EXPIRED/, "tg.codeExpired"],
+    [/PASSWORD_HASH_INVALID/, "tg.password"],
+    [/FLOOD/, "tg.flood"],
   ];
-  for (const [re, text] of map) if (re.test(msg)) return text;
+  for (const [re, key] of map) if (re.test(msg)) return t(key);
   return msg;
 }

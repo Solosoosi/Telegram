@@ -1,6 +1,48 @@
 // Pure message-processing logic (no network, no DOM) - mirrors tg_scraper/messages.py.
 
-const WORD_CHAR = "[\\p{L}\\p{N}_]";
+import { t } from "./i18n.js";
+
+// Letters, combining marks (niqqud), digits and underscore count as "inside a word".
+const WORD_CHAR = "[\\p{L}\\p{M}\\p{N}_]";
+
+// ---------------------------------------------------------------- Hebrew helpers
+// Niqqud and cantillation marks (not the maqaf/sof-pasuq punctuation in the same block).
+const MARKS_CLASS = "[\\u0591-\\u05BD\\u05BF\\u05C1\\u05C2\\u05C4\\u05C5\\u05C7]";
+const MARKS_RE = new RegExp(MARKS_CLASS, "gu");
+const HEB_LETTER = /[\u05D0-\u05EA]/u;
+// Gershayim (צה"ל / צה״ל / צה''ל) and geresh (ג'ירפה / ג׳ירפה) are typed many ways.
+const DOUBLE_QUOTES = "\"\u05F4\u201C\u201D";
+const SINGLE_QUOTES = "'\u05F3\u2018\u2019";
+const DQ = `(?:[${DOUBLE_QUOTES}]|['\u05F3]{2})`;
+const SQ = `[${SINGLE_QUOTES}]`;
+// One-letter prefixes that attach to Hebrew words: ו ה ב כ ל מ ש (e.g. "והביטקוין").
+const HEB_PREFIX = `(?:[\u05D5\u05D4\u05D1\u05DB\u05DC\u05DE\u05E9]${MARKS_CLASS}*){0,3}`;
+
+export const stripNiqqud = (s) => String(s ?? "").replace(MARKS_RE, "");
+
+/** Normalize text for simple searching: no niqqud, one kind of quote, lower case. */
+export function normalizeText(s) {
+  return stripNiqqud(s)
+    .replace(/[\u05F4\u201C\u201D]|['\u05F3]{2}/g, '"')
+    .replace(/[\u05F3\u2018\u2019]/g, "'")
+    .toLowerCase();
+}
+
+/** Regex source for one keyword: tolerant of niqqud and quote styles, optional Hebrew prefixes. */
+export function keywordSource(keyword, { wholeWord = false } = {}) {
+  const kw = stripNiqqud(keyword).replace(/['\u05F3]{2}/g, '"');
+  let body = "";
+  for (const ch of kw) {
+    if (DOUBLE_QUOTES.includes(ch)) body += DQ;
+    else if (SINGLE_QUOTES.includes(ch)) body += SQ;
+    else body += escapeRegExp(ch) + (HEB_LETTER.test(ch) ? `${MARKS_CLASS}*` : "");
+  }
+  if (wholeWord) {
+    const prefix = HEB_LETTER.test(kw[0] || "") ? HEB_PREFIX : "";
+    body = `(?<!${WORD_CHAR})${prefix}${body}(?!${WORD_CHAR})`;
+  }
+  return body;
+}
 
 export function escapeRegExp(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -13,11 +55,7 @@ export class KeywordMatcher {
     this.match = match === "all" ? "all" : "any";
     this.searchInLinks = searchInLinks;
     const flags = "u" + (caseSensitive ? "" : "i");
-    this.patterns = this.keywords.map((kw) => {
-      let body = escapeRegExp(kw);
-      if (wholeWord) body = `(?<!${WORD_CHAR})${body}(?!${WORD_CHAR})`;
-      return [kw, new RegExp(body, flags)];
-    });
+    this.patterns = this.keywords.map((kw) => [kw, new RegExp(keywordSource(kw, { wholeWord }), flags)]);
     // Used by the UI to highlight matches inside message text.
     this.highlighter = this.patterns.length
       ? new RegExp(this.patterns.map(([, re]) => `(?:${re.source})`).join("|"), "g" + flags)
@@ -109,7 +147,7 @@ export function messageLink(entity, messageId) {
 }
 
 export function channelSource(channel) {
-  return channel.username ? `https://t.me/${channel.username}` : `Private channel (ID ${channel.peerId})`;
+  return channel.username ? `https://t.me/${channel.username}` : t("core.privateSource", { id: channel.peerId });
 }
 
 /**
@@ -152,7 +190,7 @@ function forwardedFrom(msg) {
     }
     if (ent) return nameWithUsername(ent);
   }
-  return msg.fwdFrom.fromName || msg.fwdFrom.postAuthor || "Hidden/unknown source";
+  return msg.fwdFrom.fromName || msg.fwdFrom.postAuthor || t("core.hiddenSource");
 }
 
 /** Convert a Telegram message into a report row, or null when it should be skipped. */

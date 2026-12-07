@@ -2,14 +2,16 @@
 
 Collects messages (text and links) from Telegram channels you choose, filters them by keyword,
 and saves them to an Excel report. It can collect **past messages (chat history)** and
-**new incoming messages (live)** in the same run.
+**new incoming messages (live)** in the same run. The web app can also **compress many posts
+into one AI summary** and send you a **daily report** in Telegram.
 
 There are two versions with the same features and the same Excel layout:
 
 | | **Web app** (`web/`) | **Python script** (repository root) |
 |---|---|---|
 | How you use it | Open a website. Nothing to install | Run on your computer |
-| Interface | Graphical: buttons, filters, live view | Command line + `config.yaml` |
+| Interface | Graphical, **Hebrew first** (English available) | Command line + `config.yaml` (English) |
+| AI summary & daily report | Yes | No |
 | Hosting | On your own computer (private), or GitHub Pages for testing | Your own machine |
 | Good for | Everyday use, any device | Long unattended runs, automation |
 
@@ -25,6 +27,10 @@ Two ways to open it:
   see below).
 
 Add `#demo` to the address to try it with sample data, no login needed.
+
+**Language:** the app opens in **Hebrew** (right-to-left). The **English** button in the top bar
+switches language, and the choice is remembered. Excel files are written in the same language, and
+Hebrew workbooks open right-to-left.
 
 ## How it works
 
@@ -43,7 +49,9 @@ your messages. The Excel file is created in your browser too.
    to pick from the channels and groups you've joined, including private ones.
 3. **Keywords.** Add as many as you like, choose **Any** or **All**, and switch on case-sensitive,
    whole-words or search-inside-links matching if you need them. With no keywords, every
-   message is collected.
+   message is collected. Hebrew keywords also match text with niqqud, any style of
+   gershayim/geresh (`צה"ל` = `צה״ל` = `צה''ל`), and, with *whole words*, the prefixes
+   ו ה ב כ ל מ ש (`ביטקוין` finds `והביטקוין` but not `ביטקוינים`).
 4. **Period and method.** Pick *From* and *To* (or use the quick buttons), then choose
    *History + Live*, *History* or *Live only*. With a *To* date in the future, the app keeps
    listening for new messages until then.
@@ -54,6 +62,42 @@ your messages. The Excel file is created in your browser too.
 Your channels, keywords and options are remembered in your browser, but the dates are
 chosen each time.
 
+## AI summary
+
+Turns many posts into one short digest. Duplicate reports of the same story from different
+channels are merged, and each item links to its source messages.
+
+1. Click the ✨ button in the top bar (**AI settings**) and paste an Anthropic API key. Create
+   one in the Claude Console at <https://platform.claude.com/settings/keys>. API usage is billed
+   by Anthropic, separately from a Claude.ai subscription. A typical summary costs a few cents,
+   and the app shows an estimate before you run it and the actual cost afterwards.
+2. After collecting, tick the messages you want (or **Select all shown**), or leave nothing ticked
+   to summarize everything that is currently shown (search and channel filter apply).
+3. Choose the language (Hebrew by default, English, or the language of the messages), the length
+   and, optionally, a focus ("only the north", "only economics"), then click **Summarize**.
+4. **Copy** it, **Send to my Saved Messages** in Telegram, or click **Export Excel**: the summary
+   is added as an *AI Summary* sheet.
+
+Details: summaries use Claude Opus 5.5 (`claude-opus-5-5`) with automatic server-side fallback, so
+if the model declines a batch, a fallback model answers in the same request (the app shows it when
+that happens). Very large selections are trimmed to the newest posts that fit, and the app tells
+you how many were left out. **Privacy:** when you summarize, the text of the chosen messages (with
+channel names, times and links) is sent from your browser to `api.anthropic.com`. Nothing else is
+sent. The key is stored like your Telegram login: for this tab only, or encrypted on the device
+with "Remember me".
+
+## Daily report
+
+In the setup panel, under **Daily report**, switch on *Send me a daily report* and choose a time.
+At that time the app collects everything posted since the last report in your saved channels
+(matching your keywords), summarizes it with AI (or makes a basic digest if there is no API key),
+and sends it to your **Saved Messages** in Telegram. It can also download an Excel file.
+**Make a report now** runs it immediately.
+
+The report runs inside the open app, so keep the page open (a pinned tab works). If the computer
+was off or the page was closed at report time, the report is made as soon as you open the app
+again. It covers up to the last 3 days.
+
 ## Login security
 
 - **Default:** your login lasts only for the current browser tab and is gone when you close it.
@@ -63,7 +107,7 @@ chosen each time.
 - **Log out** ends the Telegram session and deletes anything saved on the device. You can
   also end it from Telegram under *Settings → Devices*.
 - The site uses a strict Content-Security-Policy. It can only run its own code and can only
-  connect to Telegram's servers.
+  connect to Telegram's servers and, for AI summaries, to `api.anthropic.com`.
 - Keep the page open while collecting: browsers pause background tabs, so live listening needs
   the tab to stay open. For collections that run for days, use the Python version.
 

@@ -135,6 +135,11 @@ export class DemoService {
     };
   }
 
+  /** Demo: nothing is really sent. Keeps the parts so tests can inspect them. */
+  async sendToSaved(parts) {
+    this.saved = [...(this.saved || []), ...parts];
+  }
+
   /** Post a new message in a random demo channel. */
   emitRandom(text) {
     const ch = CHANNELS[Math.floor(Math.random() * CHANNELS.length)];
