@@ -67,10 +67,15 @@ chosen each time.
 Turns many posts into one short digest. Duplicate reports of the same story from different
 channels are merged, and each item links to its source messages.
 
-1. Click the ✨ button in the top bar (**AI settings**) and paste an Anthropic API key. Create
-   one in the Claude Console at <https://platform.claude.com/settings/keys>. API usage is billed
-   by Anthropic, separately from a Claude.ai subscription. A typical summary costs a few cents,
-   and the app shows an estimate before you run it and the actual cost afterwards.
+1. Click the ✨ button in the top bar (**AI settings**) and choose which AI writes the summaries:
+   - **Gemini (Google) · free.** Get a free key at <https://aistudio.google.com/apikey>
+     (sign in with a Google account → **Create API key**; no credit card). Paste it, click
+     **Check key**, then **Save**. The app picks the newest suitable Gemini model automatically,
+     or you can choose one. The free tier has daily limits that are plenty for a few summaries a day.
+   - **Claude (Anthropic) · paid.** Create a key in the Claude Console at
+     <https://platform.claude.com/settings/keys>. API usage is billed by Anthropic, separately
+     from a Claude.ai subscription. A typical summary costs a few cents; the app shows an estimate
+     before you run it and the actual cost afterwards.
 2. After collecting, tick the messages you want (or **Select all shown**), or leave nothing ticked
    to summarize everything that is currently shown (search and channel filter apply).
 3. Choose the language (Hebrew by default, English, or the language of the messages), the length
@@ -78,13 +83,17 @@ channels are merged, and each item links to its source messages.
 4. **Copy** it, **Send to my Saved Messages** in Telegram, or click **Export Excel**: the summary
    is added as an *AI Summary* sheet.
 
-Details: summaries use Claude Opus 5.5 (`claude-opus-5-5`) with automatic server-side fallback, so
-if the model declines a batch, a fallback model answers in the same request (the app shows it when
-that happens). Very large selections are trimmed to the newest posts that fit, and the app tells
-you how many were left out. **Privacy:** when you summarize, the text of the chosen messages (with
-channel names, times and links) is sent from your browser to `api.anthropic.com`. Nothing else is
-sent. The key is stored like your Telegram login: for this tab only, or encrypted on the device
-with "Remember me".
+Details: with Claude, summaries use Claude Opus 5.5 (`claude-opus-5-5`) with automatic
+server-side fallback, so if the model declines a batch, a fallback model answers in the same request
+(the app shows it when that happens). Very large selections are trimmed to the newest posts that
+fit, and the app tells you how many were left out.
+
+**Privacy:** when you summarize, the text of the chosen messages (with channel names, times and
+links) is sent from your browser to the AI service you chose (`generativelanguage.googleapis.com`
+for Gemini, `api.anthropic.com` for Claude). Nothing else is sent. **On Gemini's free tier Google
+may use what you send to improve its products, and people may read it.** That is fine for public
+news channels; for private groups prefer Claude or a paid Google account. Keys are stored like your
+Telegram login: for this tab only, or encrypted on the device with "Remember me".
 
 ## Daily report
 
@@ -107,7 +116,8 @@ again. It covers up to the last 3 days.
 - **Log out** ends the Telegram session and deletes anything saved on the device. You can
   also end it from Telegram under *Settings → Devices*.
 - The site uses a strict Content-Security-Policy. It can only run its own code and can only
-  connect to Telegram's servers and, for AI summaries, to `api.anthropic.com`.
+  connect to Telegram's servers and, for AI summaries, to the AI service you chose
+  (`generativelanguage.googleapis.com` or `api.anthropic.com`).
 - Keep the page open while collecting: browsers pause background tabs, so live listening needs
   the tab to stay open. For collections that run for days, use the Python version.
 

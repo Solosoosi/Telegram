@@ -276,7 +276,10 @@
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3Z" /></svg>
                 <span data-i18n="ai.title"></span>
               </h2>
-              <span id="ai-estimate" class="muted small"></span>
+              <span class="ai-head-info">
+                <button id="ai-provider" class="btn btn-link btn-sm" type="button"></button>
+                <span id="ai-estimate" class="muted small"></span>
+              </span>
             </div>
             <div class="ai-controls">
               <div class="segmented segmented-sm ai-scope" role="radiogroup" data-i18n-aria="ai.scopeAria">
@@ -370,15 +373,48 @@
           <h2 data-i18n="aiset.title"></h2>
           <button class="icon-btn" value="close" type="button" id="ai-settings-close" data-i18n-aria="picker.close">✕</button>
         </div>
-        <label class="field">
-          <span data-i18n="aiset.key"></span>
-          <div class="input-group">
-            <input id="ai-key" type="password" autocomplete="off" spellcheck="false" data-i18n-ph="aiset.keyPh" dir="ltr" />
-            <button class="btn btn-ghost btn-sm reveal-btn" type="button" data-reveal="ai-key" data-i18n="cred.show"></button>
+
+        <div class="field">
+          <span data-i18n="aiset.provider"></span>
+          <div class="segmented provider-pick" role="radiogroup" data-i18n-aria="aiset.provider">
+            <button type="button" data-provider="gemini" role="radio" data-i18n="aiset.gemini"></button>
+            <button type="button" data-provider="anthropic" role="radio" data-i18n="aiset.anthropic"></button>
           </div>
-        </label>
-        <p id="ai-key-state" class="muted small"></p>
-        <p class="small" data-i18n-html="aiset.help"></p>
+        </div>
+
+        <div class="provider-panel" data-panel="gemini">
+          <label class="field">
+            <span data-i18n="aiset.geminiKey"></span>
+            <div class="input-group">
+              <input id="gemini-key" type="password" autocomplete="off" spellcheck="false" data-i18n-ph="aiset.geminiKeyPh" dir="ltr" />
+              <button class="btn btn-ghost btn-sm reveal-btn" type="button" data-reveal="gemini-key" data-i18n="cred.show"></button>
+            </div>
+          </label>
+          <p class="key-state muted small" data-key-state="gemini"></p>
+          <div class="model-row">
+            <label class="mini-field">
+              <span data-i18n="aiset.model"></span>
+              <select id="gemini-model"><option value="" data-i18n="aiset.modelAuto"></option></select>
+            </label>
+            <button id="gemini-check" class="btn btn-ghost btn-sm" type="button" data-i18n="aiset.check"></button>
+          </div>
+          <p id="gemini-check-result" class="small" hidden></p>
+          <p class="small" data-i18n-html="aiset.geminiHelp"></p>
+          <p class="small privacy-note" data-i18n="aiset.geminiPrivacy"></p>
+        </div>
+
+        <div class="provider-panel" data-panel="anthropic">
+          <label class="field">
+            <span data-i18n="aiset.key"></span>
+            <div class="input-group">
+              <input id="ai-key" type="password" autocomplete="off" spellcheck="false" data-i18n-ph="aiset.keyPh" dir="ltr" />
+              <button class="btn btn-ghost btn-sm reveal-btn" type="button" data-reveal="ai-key" data-i18n="cred.show"></button>
+            </div>
+          </label>
+          <p class="key-state muted small" data-key-state="anthropic"></p>
+          <p class="small" data-i18n-html="aiset.help"></p>
+        </div>
+
         <p class="small muted" data-i18n="aiset.privacy"></p>
         <p id="ai-key-store" class="small muted"></p>
         <p class="form-error" role="alert" hidden></p>

@@ -104,7 +104,7 @@ export const DEFAULT_SETTINGS = {
   options: { match: "any", caseSensitive: false, wholeWord: false, searchInLinks: true },
   mode: "both",
   pollSeconds: 30,
-  ai: { lang: "he", length: "medium" },
+  ai: { lang: "he", length: "medium", provider: "", geminiModel: "", geminiResolved: "" },
   daily: { enabled: false, time: "08:00", send: true, excel: false, ai: true, enabledAt: null },
 };
 

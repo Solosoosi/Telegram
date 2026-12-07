@@ -1,5 +1,7 @@
 import "./style.css";
-import { AICancelled, buildPrompt, costUSD, estimateTokens, MAX_POST_CHARS, summarize } from "./ai.js";
+import {
+  AICancelled, buildPrompt, costUSD, estimateTokens, GEMINI_DEFAULT_MODEL, listGeminiModels, MAX_POST_CHARS, pickGeminiModel, summarize,
+} from "./ai.js";
 import { Collector, humanError } from "./collector.js";
 import { KeywordMatcher, normalizeText, parseChannelRef } from "./core.js";
 import { isDue, nextReportAt, reportWindow } from "./daily.js";
@@ -40,7 +42,7 @@ const state = {
   dialogs: null,
   login: null, // credentials + session of this login (to re-save when the AI key changes)
   passphrase: null, // only when "Remember me" is used, to re-encrypt the saved login
-  aiKey: "",
+  keys: { anthropic: "", gemini: "" }, // AI keys, stored with the login (never in plain settings)
   aiScope: "all",
   aiBusy: false,
   aiAbort: null,
@@ -54,7 +56,9 @@ const state = {
 function toast(msg, kind = "info", ms = 4500) {
   const tEl = el("div", `toast ${kind}`, msg);
   tEl.dir = "auto";
-  $("#toasts").append(tEl);
+  const box = $("#toasts");
+  box.append(tEl);
+  while (box.children.length > 3) box.firstElementChild.remove();
   setTimeout(() => tEl.remove(), ms);
 }
 
@@ -223,6 +227,7 @@ async function login(creds, { passphrase = null, returnStep = "credentials" } = 
     }
     const data = { apiId: creds.apiId, apiHash: creds.apiHash, phone: creds.phone, session: svc.sessionString };
     if (creds.aiKey) data.aiKey = creds.aiKey;
+    if (creds.geminiKey) data.geminiKey = creds.geminiKey;
     if (passphrase) await vault.save(data, passphrase);
     tabLogin.save(data);
     state.login = data;
@@ -358,7 +363,7 @@ function renderTopbar() {
 async function enterApp(svc, demo) {
   state.service = svc;
   state.demo = demo;
-  state.aiKey = demo ? "" : state.login?.aiKey || "";
+  state.keys = demo ? { anthropic: "", gemini: "" } : { anthropic: state.login?.aiKey || "", gemini: state.login?.geminiKey || "" };
   try {
     meName = (await svc.me()).name;
   } catch {
@@ -974,10 +979,12 @@ function renderAIControls() {
 
   // Cost estimate (cheap: character counts only).
   const recs = scopeRecords();
-  const key = `${getLang()}:${state.aiScope}:${recs.length}:${recs[0]?.key || ""}:${!!state.aiKey}`;
+  const provider = activeProvider();
+  $("#ai-provider").textContent = t("ai.using", { provider: providerName(provider) });
+  const key = `${getLang()}:${state.aiScope}:${recs.length}:${recs[0]?.key || ""}:${provider}:${!!activeKey()}`;
   if (key === estimateKey) return;
   estimateKey = key;
-  if (!recs.length || (!state.aiKey && state.demo)) {
+  if (!recs.length || (!activeKey() && state.demo)) {
     $("#ai-estimate").textContent = "";
     return;
   }
@@ -990,10 +997,32 @@ function renderAIControls() {
   }
   // Scale the token count of a sample to the whole input.
   const tokens = Math.ceil(estimateTokens(sample) * (chars / Math.max(1, sample.length)) * 0.9) + 900;
-  $("#ai-estimate").textContent = t("ai.estimate", {
-    tokens: fmtNum(Math.round(tokens / 100) * 100),
-    cost: costUSD(tokens, 2000).toFixed(2),
-  });
+  const shown = fmtNum(Math.round(tokens / 100) * 100);
+  $("#ai-estimate").textContent = provider === "gemini"
+    ? t("ai.estimateFree", { tokens: shown })
+    : t("ai.estimate", { tokens: shown, cost: costUSD(tokens, 2000).toFixed(2) });
+}
+
+// ---- providers & keys
+const providerName = (p) => (p === "gemini" ? "Gemini" : "Claude");
+/** The chosen provider; before any choice, whichever has a key (Gemini when none). */
+function activeProvider() {
+  const chosen = state.settings.ai.provider;
+  if (chosen) return chosen;
+  return state.keys.anthropic && !state.keys.gemini ? "anthropic" : "gemini";
+}
+const activeKey = () => state.keys[activeProvider()] || "";
+const geminiModel = () => state.settings.ai.geminiModel || state.settings.ai.geminiResolved || GEMINI_DEFAULT_MODEL;
+function summarizeWith(prompt, extra = {}) {
+  const provider = activeProvider();
+  return summarize({ provider, apiKey: activeKey(), model: provider === "gemini" ? geminiModel() : undefined, prompt, ...extra });
+}
+function resultMeta(res) {
+  const p = { model: res.model, inTok: fmtNum(res.inTokens), outTok: fmtNum(res.outTokens) };
+  return [
+    res.costUSD == null ? t("ai.footerFree", p) : t("ai.footer", { ...p, cost: res.costUSD.toFixed(3) }),
+    res.fallbackRan ? t("ai.footerFallback", { model: res.model }) : "",
+  ].filter(Boolean).join(" · ");
 }
 
 function renderDigestInto(node, text) {
@@ -1057,7 +1086,7 @@ async function runSummary() {
   const period = fmtRange(new Date(Math.min(...times)), new Date(Math.max(...times)));
   const opts = { lang: s.ai.lang, length: s.ai.length, focus: $("#ai-focus").value, period, keywords: state.run?.keywords || [] };
 
-  if (!state.aiKey) {
+  if (!activeKey()) {
     if (!state.demo) {
       toast(t("ai.noKey"), "warn");
       return openAISettings();
@@ -1077,22 +1106,15 @@ async function runSummary() {
   showSummary({ text: "", source: "manual", busy: true, notice: notes.join(" ") });
   let raf = 0;
   try {
-    const res = await summarize({
-      apiKey: state.aiKey,
-      prompt,
+    const res = await summarizeWith(prompt, {
       signal: abort.signal,
       onText: (snapshot) => {
         state.summary.text = snapshot;
         if (!raf) raf = requestAnimationFrame(() => ((raf = 0), renderSummary()));
       },
     });
-    if (res.stopReason === "max_tokens") notes.push(t("ai.cutShort"));
-    const u = res.usage;
-    const inTok = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
-    const meta = () => [
-      t("ai.footer", { model: res.model, inTok: fmtNum(inTok), outTok: fmtNum(u.output_tokens || 0), cost: costUSD(inTok, u.output_tokens || 0).toFixed(3) }),
-      res.fallbackRan ? t("ai.footerFallback", { model: res.model }) : "",
-    ].filter(Boolean).join(" · ");
+    if (res.cutShort) notes.push(t("ai.cutShort"));
+    const meta = () => resultMeta(res);
     showSummary({ text: res.text, source: "manual", notice: notes.join(" "), meta });
   } catch (err) {
     if (err instanceof AICancelled) showSummary(state.summary?.text ? { ...state.summary, busy: false } : null);
@@ -1145,51 +1167,139 @@ function initAI() {
 
   // ---- settings dialog
   $("#ai-settings-btn").addEventListener("click", openAISettings);
+  $("#ai-provider").addEventListener("click", openAISettings);
   $("#ai-settings-close").addEventListener("click", () => $("#ai-settings").close());
-  $("#ai-settings-form").addEventListener("submit", async (e) => {
+  for (const b of $$("[data-provider]")) {
+    b.addEventListener("click", () => {
+      dialogProvider = b.dataset.provider;
+      settingsError("");
+      renderAISettings();
+    });
+  }
+  $("#gemini-model").addEventListener("change", () => ($("#gemini-model").dataset.touched = "1"));
+  $("#gemini-check").addEventListener("click", () => checkGeminiKey());
+  $("#ai-settings-form").addEventListener("submit", (e) => {
     e.preventDefault();
-    const key = $("#ai-key").value.trim();
-    const err = $("#ai-settings .form-error");
-    if (key && !/^sk-ant-[\w-]{10,}$/.test(key)) {
-      err.textContent = t("aiset.bad");
-      err.hidden = false;
-      return;
-    }
-    err.hidden = true;
-    if (key) {
-      await saveAIKey(key);
-      toast(t("aiset.saved"));
-    }
-    $("#ai-settings").close();
+    saveAISettings();
   });
   $("#ai-key-remove").addEventListener("click", async () => {
-    await saveAIKey("");
+    await saveKeys({ [dialogProvider]: "" });
     toast(t("aiset.removed"));
-    $("#ai-settings").close();
+    renderAISettings();
   });
+}
+
+let dialogProvider = "gemini";
+let geminiModels = null; // models the Gemini key can use, after "Check key"
+
+function settingsError(msg) {
+  const err = $("#ai-settings .form-error");
+  err.textContent = msg || "";
+  err.hidden = !msg;
+}
+
+function renderAISettings() {
+  for (const b of $$("[data-provider]")) b.setAttribute("aria-checked", String(b.dataset.provider === dialogProvider));
+  for (const p of $$("[data-panel]")) p.hidden = p.dataset.panel !== dialogProvider;
+  for (const p of $$("[data-key-state]")) {
+    const k = state.keys[p.dataset.keyState];
+    p.textContent = k ? t("aiset.has", { tail: k.slice(-4) }) : t("aiset.none");
+  }
+  $("#ai-key-remove").hidden = !state.keys[dialogProvider];
+  $("#ai-key-store").textContent = t(state.demo ? "aiset.storeDemo" : state.passphrase ? "aiset.storeVault" : "aiset.storeTab");
+  // Gemini model list: Automatic + whatever this key can use (or the saved choice).
+  const sel = $("#gemini-model");
+  const ai = state.settings.ai;
+  const chosen = sel.dataset.touched ? sel.value : ai.geminiModel || "";
+  const resolved = geminiModels ? pickGeminiModel(geminiModels) : ai.geminiResolved;
+  const auto = el("option", "", resolved ? t("aiset.modelAutoIs", { model: resolved }) : t("aiset.modelAuto"));
+  auto.value = "";
+  const ids = [...new Set([...(geminiModels || []), ...(chosen ? [chosen] : [])])];
+  sel.replaceChildren(auto, ...ids.map((id) => {
+    const o = el("option", "", id);
+    o.value = id;
+    return o;
+  }));
+  sel.value = chosen;
 }
 
 function openAISettings() {
-  const dlg = $("#ai-settings");
-  $("#ai-key").value = "";
-  $("#ai-key").type = "password";
-  $("#ai-settings .reveal-btn").textContent = t("cred.show");
-  $("#ai-settings .form-error").hidden = true;
-  $("#ai-key-state").textContent = state.aiKey ? t("aiset.has", { tail: state.aiKey.slice(-4) }) : t("aiset.none");
-  $("#ai-key-remove").hidden = !state.aiKey;
-  $("#ai-key-store").textContent = t(state.demo ? "aiset.storeDemo" : state.passphrase ? "aiset.storeVault" : "aiset.storeTab");
-  dlg.showModal();
+  dialogProvider = activeProvider();
+  geminiModels = null;
+  for (const id of ["#ai-key", "#gemini-key"]) {
+    $(id).value = "";
+    $(id).type = "password";
+  }
+  for (const b of $$("#ai-settings .reveal-btn")) b.textContent = t("cred.show");
+  delete $("#gemini-model").dataset.touched;
+  $("#gemini-check-result").hidden = true;
+  settingsError("");
+  renderAISettings();
+  $("#ai-settings").showModal();
 }
 
-/** Keep the key with the login: tab-only, or inside the encrypted vault with "Remember me". */
-async function saveAIKey(key) {
-  state.aiKey = key || "";
+/** Ask Google which models the key can use. Returns false (and shows why) when the key doesn't work. */
+async function checkGeminiKey(key = $("#gemini-key").value.trim() || state.keys.gemini) {
+  const out = $("#gemini-check-result");
+  if (!key) {
+    settingsError(t("aiset.needKey"));
+    return false;
+  }
+  settingsError("");
+  const btn = $("#gemini-check");
+  btn.disabled = true;
+  btn.textContent = t("aiset.checking");
+  try {
+    geminiModels = await listGeminiModels(key);
+    out.textContent = t("aiset.checkOk", { n: fmtNum(geminiModels.length) });
+    out.className = "small ok-note";
+    out.hidden = false;
+    renderAISettings();
+    return true;
+  } catch (err) {
+    out.hidden = true;
+    settingsError(err.message || String(err));
+    return false;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = t("aiset.check");
+  }
+}
+
+async function saveAISettings() {
+  settingsError("");
+  const typed = { anthropic: $("#ai-key").value.trim(), gemini: $("#gemini-key").value.trim() };
+  if (typed.anthropic && !/^sk-ant-[\w-]{10,}$/.test(typed.anthropic)) return settingsError(t("aiset.bad"));
+  if (typed.gemini && !/^[\w-]{30,}$/.test(typed.gemini)) return settingsError(t("aiset.badGemini"));
+  if (!typed[dialogProvider] && !state.keys[dialogProvider]) return settingsError(t("aiset.needKey"));
+  // A new Gemini key is checked first (free), which also gives the automatic model choice.
+  if (dialogProvider === "gemini" && !geminiModels && (typed.gemini || !state.settings.ai.geminiResolved)) {
+    if (!(await checkGeminiKey(typed.gemini || state.keys.gemini))) return;
+  }
+  state.settings.ai = {
+    ...state.settings.ai,
+    provider: dialogProvider,
+    geminiModel: $("#gemini-model").value,
+    geminiResolved: geminiModels ? pickGeminiModel(geminiModels) : state.settings.ai.geminiResolved,
+  };
+  saveSettings();
+  const changes = {};
+  if (typed.anthropic) changes.anthropic = typed.anthropic;
+  if (typed.gemini) changes.gemini = typed.gemini;
+  await saveKeys(changes);
+  toast(t("aiset.saved"));
+  $("#ai-settings").close();
+}
+
+/** Keep the keys with the login: tab-only, or inside the encrypted vault with "Remember me". */
+async function saveKeys(changes) {
+  state.keys = { ...state.keys, ...changes };
   estimateKey = "";
   renderAIControls();
   if (state.demo) return;
   const data = { ...(state.login || tabLogin.load() || {}) };
-  if (state.aiKey) data.aiKey = state.aiKey;
-  else delete data.aiKey;
+  data.aiKey = state.keys.anthropic || undefined;
+  data.geminiKey = state.keys.gemini || undefined;
   state.login = data;
   tabLogin.save(data);
   if (state.passphrase) await vault.save(data, state.passphrase);
@@ -1291,14 +1401,14 @@ async function runDaily(manual) {
     const range = fmtRange(win.start, win.end);
     let text;
     let notice = "";
-    if (s.daily.ai && state.aiKey && records.length) {
+    if (s.daily.ai && activeKey() && records.length) {
       const prompt = buildPrompt(records, { lang: s.ai.lang, length: s.ai.length, period: range, keywords: s.keywords });
-      const res = await summarize({ apiKey: state.aiKey, prompt });
+      const res = await summarizeWith(prompt);
       text = `**${title}**\n${range}\n\n${res.text}`;
       if (prompt.used < prompt.total) notice = t("ai.truncated", { used: fmtNum(prompt.used), total: fmtNum(prompt.total) });
     } else {
       text = localDigest(records, { title, range });
-      if (s.daily.ai && !state.aiKey && records.length) notice = t("ai.localNote");
+      if (s.daily.ai && !activeKey() && records.length) notice = t("ai.localNote");
     }
     if (s.daily.send) await state.service.sendToSaved(toTelegramParts(text));
     if (s.daily.excel && records.length) {

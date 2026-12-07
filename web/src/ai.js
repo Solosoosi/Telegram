@@ -1,8 +1,11 @@
-// AI summaries with Claude, called directly from the browser with the user's own API key.
+// AI summaries, called directly from the browser with the user's own API key.
+// Two providers: Claude (Anthropic, paid per use) and Gemini (Google, has a free tier).
 // Only the text of the chosen messages (plus channel names, times and links) is sent.
 import { t } from "./i18n.js";
 
+export const PROVIDERS = ["anthropic", "gemini"];
 export const MODEL = "claude-opus-5-5";
+export const GEMINI_DEFAULT_MODEL = "gemini-flash-latest";
 // If the model declines (policy), the API retries on its default fallback model in the same call.
 const FALLBACK_BETA = "server-side-fallback-2026-07-01";
 const MAX_TOKENS = 16000; // includes the model's thinking; summaries themselves are far shorter
@@ -106,11 +109,22 @@ export function estimateTokens(text) {
 export const costUSD = (inTok, outTok) => (inTok * PRICE.input + outTok * PRICE.output) / 1e6;
 
 /**
- * Stream a summary from Claude.
- * @param {{apiKey:string, prompt:{system:string,user:string}, onText?:(snapshot:string)=>void, signal?:AbortSignal}} p
- * @returns {Promise<{text:string, stopReason:string, model:string, usage:object, fallbackRan:boolean}>}
+ * Stream a summary.
+ * @param {{provider?:'anthropic'|'gemini', apiKey:string, model?:string, prompt:{system:string,user:string},
+ *          onText?:(snapshot:string)=>void, signal?:AbortSignal}} p
+ * @returns {Promise<{text:string, cutShort:boolean, model:string, inTokens:number, outTokens:number,
+ *          costUSD:number|null, fallbackRan:boolean}>}
  */
-export async function summarize({ apiKey, prompt, onText, signal }) {
+export function summarize(p) {
+  return p.provider === "gemini" ? summarizeGemini(p) : summarizeClaude(p);
+}
+
+export class AICancelled extends Error {}
+
+const isAbort = (err) => err?.name === "AbortError" || /abort/i.test(err?.constructor?.name || "");
+
+// ---------------------------------------------------------------- Claude
+async function summarizeClaude({ apiKey, prompt, onText, signal }) {
   const { default: Anthropic } = await import("@anthropic-ai/sdk");
   // The key belongs to the person using this page and stays in their browser.
   const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true, maxRetries: 2 });
@@ -142,21 +156,109 @@ export async function summarize({ apiKey, prompt, onText, signal }) {
     const text = msg.content.slice(lastFallback + 1).filter((b) => b.type === "text").map((b) => b.text).join("");
     const fallbackRan = (msg.usage?.iterations ?? []).some((e) => e.type === "fallback_message");
     if (msg.stop_reason === "refusal") throw new Error(t("ai.refusal"));
-    return { text, stopReason: msg.stop_reason, model: msg.model, usage: msg.usage || {}, fallbackRan };
+    const u = msg.usage || {};
+    const inTokens = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+    const outTokens = u.output_tokens || 0;
+    return {
+      text, cutShort: msg.stop_reason === "max_tokens", model: msg.model, inTokens, outTokens,
+      costUSD: costUSD(inTokens, outTokens), fallbackRan,
+    };
   } catch (err) {
-    throw friendlyAIError(err, Anthropic);
+    throw claudeError(err, Anthropic);
   }
 }
 
-export class AICancelled extends Error {}
-
-function friendlyAIError(err, Anthropic) {
-  if (err instanceof Anthropic.APIUserAbortError || err?.name === "AbortError") return new AICancelled("cancelled");
+function claudeError(err, Anthropic) {
+  if (err instanceof Anthropic.APIUserAbortError || isAbort(err)) return new AICancelled("cancelled");
   if (err instanceof Anthropic.AuthenticationError) return new Error(t("ai.errAuth"));
   if (err instanceof Anthropic.PermissionDeniedError) return new Error(t("ai.errPermission"));
   if (err instanceof Anthropic.RateLimitError) return new Error(t("ai.errRate"));
   if (err instanceof Anthropic.InternalServerError) return new Error(t("ai.errOverloaded"));
-  if (err instanceof Anthropic.APIConnectionError) return new Error(t("ai.errNetwork"));
+  if (err instanceof Anthropic.APIConnectionError) return new Error(t("ai.errNetwork", { host: "api.anthropic.com" }));
   if (err instanceof Anthropic.APIError) return new Error(t("ai.errOther", { error: err.error?.error?.message || err.message }));
+  return err instanceof Error ? err : new Error(String(err));
+}
+
+// ---------------------------------------------------------------- Gemini
+const geminiClient = async (apiKey) => {
+  const mod = await import("@google/genai");
+  return { mod, ai: new mod.GoogleGenAI({ apiKey }) };
+};
+
+/**
+ * Choose a model from the ones this key can use: prefer the newest stable "gemini-X-flash"
+ * (fast, and part of Google's free tier), then the "gemini-flash-latest" alias.
+ */
+export function pickGeminiModel(names) {
+  const ids = names.map((n) => String(n).replace(/^models\//, ""));
+  const version = (id) => id.match(/^gemini-(\d+(?:\.\d+)?)-flash$/)?.[1];
+  const stable = ids.filter(version).sort((a, b) => parseFloat(version(b)) - parseFloat(version(a)));
+  if (stable.length) return stable[0];
+  if (ids.includes(GEMINI_DEFAULT_MODEL)) return GEMINI_DEFAULT_MODEL;
+  return ids.find((id) => /^gemini-.*flash/.test(id) && !/lite|image|tts|audio|live|embed/.test(id)) || GEMINI_DEFAULT_MODEL;
+}
+
+/** Text models this key can use (ids without the "models/" prefix), newest first. */
+export async function listGeminiModels(apiKey) {
+  const { mod, ai } = await geminiClient(apiKey);
+  try {
+    const out = [];
+    for await (const m of await ai.models.list({ config: { pageSize: 200 } })) {
+      const id = String(m.name || "").replace(/^models\//, "");
+      const generates = !m.supportedActions || m.supportedActions.includes("generateContent");
+      if (generates && /^gemini-/.test(id) && !/image|tts|audio|live|embed|robotics|computer/.test(id)) out.push(id);
+    }
+    return out.sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
+  } catch (err) {
+    throw geminiError(err, mod);
+  }
+}
+
+async function summarizeGemini({ apiKey, model, prompt, onText, signal }) {
+  const { mod, ai } = await geminiClient(apiKey);
+  const useModel = model || GEMINI_DEFAULT_MODEL;
+  try {
+    const stream = await ai.models.generateContentStream({
+      model: useModel,
+      contents: [{ role: "user", parts: [{ text: prompt.user }] }],
+      config: { systemInstruction: prompt.system, maxOutputTokens: MAX_TOKENS, abortSignal: signal },
+    });
+    let text = "";
+    let last = null;
+    for await (const chunk of stream) {
+      last = chunk;
+      const piece = (chunk.candidates?.[0]?.content?.parts || []).filter((p) => p.text && !p.thought).map((p) => p.text).join("");
+      if (piece) {
+        text += piece;
+        onText?.(text);
+      }
+    }
+    const finish = last?.candidates?.[0]?.finishReason;
+    if (last?.promptFeedback?.blockReason || (!text && ["SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "RECITATION"].includes(finish))) {
+      throw new Error(t("ai.refusalGemini"));
+    }
+    const u = last?.usageMetadata || {};
+    return {
+      text, cutShort: finish === "MAX_TOKENS", model: last?.modelVersion || useModel,
+      inTokens: u.promptTokenCount || 0, outTokens: (u.candidatesTokenCount || 0) + (u.thoughtsTokenCount || 0),
+      costUSD: null, fallbackRan: false,
+    };
+  } catch (err) {
+    throw geminiError(err, mod);
+  }
+}
+
+function geminiError(err, mod) {
+  if (isAbort(err)) return new AICancelled("cancelled");
+  if (err instanceof mod.ApiError) {
+    const msg = String(err.message || "");
+    if (err.status === 400 && /API.?KEY|API_KEY_INVALID|api key/i.test(msg)) return new Error(t("ai.errAuthGemini"));
+    if (err.status === 401 || err.status === 403) return new Error(t("ai.errAuthGemini"));
+    if (err.status === 404) return new Error(t("ai.errModel"));
+    if (err.status === 429) return new Error(t("ai.errQuota"));
+    if (err.status >= 500) return new Error(t("ai.errOverloaded"));
+    return new Error(t("ai.errOther", { error: msg }));
+  }
+  if (err instanceof TypeError) return new Error(t("ai.errNetwork", { host: "generativelanguage.googleapis.com" }));
   return err instanceof Error ? err : new Error(String(err));
 }
