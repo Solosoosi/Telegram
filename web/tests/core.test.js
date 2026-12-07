@@ -115,15 +115,17 @@ describe("Collector with the demo service", () => {
     const start = new Date(Date.now() - 3600e3);
     const end = new Date(Date.now() + 1500);
     const p = c.run({ channels: ["@techbriefing_demo"], keywords: ["breaking"], options: {}, start, end, mode: "live", pollSeconds: 0.5 });
-    await new Promise((r) => setTimeout(r, 200));
-    svc.emitRandom("BREAKING: something happened");
-    svc.emitRandom("BREAKING: second");
-    svc.emitRandom("nothing relevant");
+    // Wait until the collector is actually listening before posting.
+    for (let i = 0; i < 100 && !svc.listeners.size; i++) await new Promise((r) => setTimeout(r, 10));
+    const TECH = "-1001002";
+    svc.post(TECH, "BREAKING: something happened"); // pushed live
+    svc.post(TECH, "nothing relevant"); // filtered out by keyword
+    svc.post("-1001001", "BREAKING: other channel"); // channel not being collected
+    svc.post(TECH, "BREAKING: found by polling", { silent: true }); // no push: polling must find it
     const recs = await p;
-    const live = recs.filter((r) => r.collectedVia === "Live");
-    expect(live.length).toBeGreaterThanOrEqual(1);
+    expect(recs.map((r) => r.text).sort()).toEqual(["BREAKING: found by polling", "BREAKING: something happened"]);
+    expect(recs.every((r) => r.collectedVia === "Live" && r.channelTitle === "Tech Briefing")).toBe(true);
     expect(new Set(recs.map((r) => r.key)).size).toBe(recs.length);
-    expect(recs.every((r) => /breaking/i.test(r.text))).toBe(true);
   });
 
   it("can be stopped", async () => {

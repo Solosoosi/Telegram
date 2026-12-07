@@ -135,15 +135,24 @@ export class DemoService {
     };
   }
 
-  /** Post a new message in a random demo channel (also used by tests). */
+  /** Post a new message in a random demo channel. */
   emitRandom(text) {
     const ch = CHANNELS[Math.floor(Math.random() * CHANNELS.length)];
-    const msgs = this.store.get(mid(ch.id));
-    const msg = makeMessage(ch, msgs[msgs.length - 1].id + 1, Math.floor(Date.now() / 1000),
-      text || SAMPLES[Math.floor(Math.random() * SAMPLES.length)]);
-    if (!msg.message) msg.message = SAMPLES[0];
+    return this.post(mid(ch.id), text || SAMPLES[Math.floor(Math.random() * SAMPLES.length)]);
+  }
+
+  /**
+   * Post a message in a specific channel (used by tests).
+   * silent: store it without a push event, like a channel you haven't joined - only polling finds it.
+   */
+  post(peerId, text, { silent = false } = {}) {
+    const ch = CHANNELS.find((c) => mid(c.id) === peerId);
+    if (!ch) throw new Error(`Unknown demo channel ${peerId}`);
+    const msgs = this.store.get(peerId);
+    const msg = makeMessage(ch, msgs[msgs.length - 1].id + 1, Math.floor(Date.now() / 1000), text);
+    if (!msg.message) msg.message = text || SAMPLES[0];
     msgs.push(msg);
-    for (const cb of this.listeners) cb(msg, mid(ch.id));
+    if (!silent) for (const cb of this.listeners) cb(msg, peerId);
     return msg;
   }
 }
