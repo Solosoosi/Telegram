@@ -2,7 +2,7 @@
 // Summary, All Messages, and one sheet per channel (+ an AI Summary sheet when there is one).
 // Labels follow the interface language; Hebrew workbooks open right-to-left.
 import { getLang, isRTL, t } from "./i18n.js";
-import { digestLines, tokensToPlain as toPlain } from "./digest.js";
+import { digestLines, textDirection, tokensToPlain as toPlain } from "./digest.js";
 
 const MAX_CELL = 32767;
 const ILLEGAL = /[\x00-\x08\x0B\x0C\x0E-\x1F]/g;
@@ -159,14 +159,16 @@ export async function buildWorkbook(ExcelJS, records, meta, channels = [], { lan
   const used = new Set([names.summary, names.all].map((n) => n.toLowerCase()));
   if (summary) {
     used.add(names.ai.toLowerCase());
-    const a = wb.addWorksheet(names.ai, { views: [{ rightToLeft: rtl }] });
+    // The summary sheet follows the summary's own language (it can differ from the app's).
+    const dir = textDirection(summary);
+    const a = wb.addWorksheet(names.ai, { views: [{ rightToLeft: dir === "rtl" }] });
     a.columns = [{ width: 110 }];
     a.getCell("A1").value = names.ai;
     a.getCell("A1").font = { bold: true, size: 14 };
     digestLines(summary).forEach((toks, i) => {
       const c = a.getCell(i + 3, 1);
       c.value = clean(toPlain(toks), lang);
-      c.alignment = { wrapText: true, vertical: "top" };
+      c.alignment = { wrapText: true, vertical: "top", readingOrder: dir };
       if (toks.length && toks.every((tok) => tok.bold)) c.font = { bold: true };
     });
   }

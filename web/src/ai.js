@@ -37,15 +37,15 @@ const SYSTEM = `You turn a batch of Telegram channel posts into one digest for a
 Rules for every digest:
 - Use only what the posts say. Keep the concrete facts - who, what, where, numbers and times - exactly as the posts give them, and don't add facts, background or speculation. If a post says something is unconfirmed or a claim, keep that qualifier.
 - When several posts (from the same channel or different ones) report the same event, merge them into one item that keeps the most complete and most recent details, and say so when channels disagree.
-- Cite each item's sources as links, using the message links provided and the channel name as the link text, e.g. [Channel name](https://t.me/...). Use only links that appear in the input.
+- Cite each item's sources as links, using the message links provided and the channel name as the link text, e.g. [Channel name](https://t.me/...). Use only links that appear in the input. Write the channel name in the digest's language, as the language instruction says.
 - Leave out ads, promotions, greetings and posts with no news value.
 
-Formatting: the digest is sent as a Telegram message, which shows only a small subset of Markdown. Use **bold** for headlines, lines starting with "• " for lists and [text](url) for links. Don't use # headings, tables, code blocks or italics. Begin directly with the digest, with no preamble and no closing remarks. The request at the end of the user message says how to structure it.`;
+Formatting: the digest is sent as a Telegram message, which shows only a small subset of Markdown. Use **bold** for headlines, lines starting with "• " for lists and [text](url) for links. Don't use # headings, tables, code blocks, italics, or invisible characters such as direction marks. Begin directly with the digest, with no preamble and no closing remarks. The request at the end of the user message says how to structure it.`;
 
 const LANGUAGE = {
-  he: "Write the digest in Hebrew: natural, concise Hebrew as in Israeli news sites. Keep the names of people, places and channels as they appear in the posts.",
-  en: "Write the digest in English. Keep the names of people, places and channels as they appear in the posts.",
-  auto: "Write the digest in the language most of the posts are written in.",
+  he: "Write the whole digest in Hebrew: natural, concise Hebrew as on Israeli news sites, even when the posts are in another language. It is read right to left, so don't mix in words in Latin letters: write the names of people, companies, teams, places and products in Hebrew letters, the way Hebrew media spell them (Tesla → טסלה, SpaceX → ספייס אקס, Max Verstappen → מקס ורסטאפן, Red Bull → רד בול), and translate or transliterate channel names in link text too (Car News → חדשות רכב, Formula1 → פורמולה 1). Keep Latin letters only for something that has no Hebrew form at all, such as a model code (B7), and never at the start of a line.",
+  en: "Write the whole digest in English, even when the posts are in another language. It is read left to right, so don't mix in words in other scripts: translate everything, and write the names of people, places and channels in English letters (transliterate them if they have no English name).",
+  auto: "Write the whole digest in the language most of the posts are written in, and only in that language: write names and channel names in that language's script too, the way its media spell them.",
 };
 
 const STYLE = {

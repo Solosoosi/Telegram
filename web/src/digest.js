@@ -9,12 +9,33 @@ import { collapseRepeats } from "./core.js";
 import { t } from "./i18n.js";
 
 const SAFE_URL = /^https?:\/\//i;
-const INLINE = /\*\*(.+?)\*\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g;
+// A space between "]" and "(" is tolerated: models sometimes write one.
+const INLINE = /\*\*(.+?)\*\*|\[([^\]\n]+)\][ \t]?\((https?:\/\/[^\s)]+)\)/g;
+// Invisible direction marks and embeddings. Models (and copied text) scatter them around, where
+// they break the link syntax and fight the direction we set; we add our own when sending.
+const BIDI_CONTROLS = /[\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]/g;
+const RLM = "\u200f";
+const LRM = "\u200e";
+
+/** "rtl" when a text is mostly Hebrew or Arabic letters (links don't count), else "ltr". */
+export function textDirection(text) {
+  const s = String(text || "").replace(/\(https?:\/\/[^\s)]*\)|https?:\/\/\S+/g, "");
+  const rtl = (s.match(/[\u0590-\u05ff\u0600-\u06ff\ufb1d-\ufb4f]/g) || []).length;
+  const ltr = (s.match(/[A-Za-z\u00c0-\u024f\u0400-\u04ff]/g) || []).length;
+  return rtl > ltr ? "rtl" : "ltr";
+}
+
+/**
+ * The mark that pins a line's direction. Telegram (and most apps) lay out each line by its first
+ * letter, so a Hebrew line that starts with a Latin name would otherwise be shown left to right.
+ */
+export const directionMark = (text) => (textDirection(text) === "rtl" ? RLM : LRM);
 export const TELEGRAM_LIMIT = 4096;
 
 /** Clean up model output: unify bullets, turn # headings into bold lines. */
 export function normalizeDigest(text) {
   return String(text || "")
+    .replace(BIDI_CONTROLS, "")
     .replace(/\r\n?/g, "\n")
     .split("\n")
     .map((line) => {
@@ -49,8 +70,11 @@ export const digestLines = (text) => normalizeDigest(text).split("\n").map((l) =
 export const tokensToPlain = (toks) =>
   toks.map((tok) => (tok.url && tok.url !== tok.text ? `${tok.text} (${tok.url})` : tok.text)).join("");
 
-/** Plain text for the clipboard or Excel. */
-export const toPlain = (text) => digestLines(text).map(tokensToPlain).join("\n");
+/** Plain text for the clipboard or Excel (each line starts with the text's direction mark). */
+export function toPlain(text) {
+  const mark = directionMark(text);
+  return digestLines(text).map((toks) => (toks.length ? mark + tokensToPlain(toks) : "")).join("\n");
+}
 
 /**
  * Telegram messages with formatting entities (offsets in UTF-16 units, as Telegram expects
@@ -59,6 +83,7 @@ export const toPlain = (text) => digestLines(text).map(tokensToPlain).join("\n")
  */
 export function toTelegramParts(text, max = TELEGRAM_LIMIT - 96) {
   const parts = [];
+  const mark = directionMark(text);
   let cur = { text: "", entities: [] };
   const flush = () => {
     cur.text = cur.text.replace(/\n+$/, "");
@@ -66,11 +91,11 @@ export function toTelegramParts(text, max = TELEGRAM_LIMIT - 96) {
     cur = { text: "", entities: [] };
   };
   for (const toks of digestLines(text)) {
-    let lineLen = toks.reduce((n, tok) => n + tok.text.length, 0) + 1;
+    let lineLen = toks.reduce((n, tok) => n + tok.text.length, 0) + 2;
     if (cur.text.length + lineLen > max && cur.text) flush();
     if (lineLen > max) {
       // A single huge line: send it as plain text in slices.
-      let plain = toks.map((tok) => tok.text).join("");
+      let plain = mark + toks.map((tok) => tok.text).join("");
       while (plain.length > max) {
         cur.text = plain.slice(0, max);
         flush();
@@ -79,6 +104,7 @@ export function toTelegramParts(text, max = TELEGRAM_LIMIT - 96) {
       cur.text += plain + "\n";
       continue;
     }
+    if (toks.length) cur.text += mark;
     for (const tok of toks) {
       const offset = cur.text.length;
       cur.text += tok.text;
@@ -102,13 +128,13 @@ const safeLabel = (s) => String(s || "").replace(/[[\]]/g, (c) => (c === "[" ? "
 /**
  * A digest without AI: the newest messages of each channel, one line each, with links.
  * @param records  report rows
- * @param {{title?:string, range?:string, perChannel?:number}} opts
+ * @param {{title?:string, range?:string, perChannel?:number, lang?:string}} opts (lang: of the digest's own words)
  */
-export function localDigest(records, { title = "", range = "", perChannel = 5 } = {}) {
+export function localDigest(records, { title = "", range = "", perChannel = 5, lang } = {}) {
   const lines = [];
   if (title) lines.push(`**${safeLabel(title)}**`);
   if (!records.length) {
-    lines.push(t("digest.none"));
+    lines.push(t("digest.none", {}, lang));
     return lines.join("\n");
   }
   // A post repeated (in the same channel or in others) is listed once, where it first appeared.
@@ -119,14 +145,14 @@ export function localDigest(records, { title = "", range = "", perChannel = 5 } 
     groups.get(r.channelTitle).push(r);
   }
   const channels = new Set(records.map((r) => r.channelTitle)).size;
-  lines.push(t("digest.count", { n: records.length, k: channels, range }));
+  lines.push(t("digest.count", { n: records.length, k: channels, range }, lang));
   for (const [channel, recs] of groups) {
     lines.push("", `**${safeLabel(channel)}** (${recs.length})`);
     for (const r of recs.slice(0, perChannel)) {
-      const link = r.messageLink && SAFE_URL.test(r.messageLink) ? ` [${t("digest.link")}](${r.messageLink})` : "";
+      const link = r.messageLink && SAFE_URL.test(r.messageLink) ? ` [${t("digest.link", {}, lang)}](${r.messageLink})` : "";
       lines.push(`• ${safeLabel(firstLine(r.text))}${link}`);
     }
-    if (recs.length > perChannel) lines.push(t("digest.more", { n: recs.length - perChannel }));
+    if (recs.length > perChannel) lines.push(t("digest.more", { n: recs.length - perChannel }, lang));
   }
   return lines.join("\n");
 }

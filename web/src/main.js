@@ -7,7 +7,7 @@ import { Collector, humanError } from "./collector.js";
 import { collapseRepeats, KeywordMatcher, normalizeText, parseChannelRef, repeatKey } from "./core.js";
 import { ALL_DAYS, isDue, MAX_TIMES, nextReportAt, normTime, reportWindow, scheduleOf } from "./daily.js";
 import { DemoService } from "./demo.js";
-import { digestLines, localDigest, toPlain, toTelegramParts } from "./digest.js";
+import { digestLines, localDigest, textDirection, toPlain, toTelegramParts } from "./digest.js";
 import { downloadWorkbook, reportFileName, timeZoneLabel } from "./excel.js";
 import { applyStatic, getLang, locale, setLang, t } from "./i18n.js";
 import {
@@ -81,6 +81,14 @@ function refreshFormats() {
 const fmtDate = (d) => dateFmt.format(d);
 const fmtNum = (n) => numFmt.format(n);
 const fmtRange = (a, b) => t("range", { a: fmtDate(a), b: fmtDate(b) });
+/** The language a report is written in ("auto" = the language of the app). */
+const reportLang = () => (["he", "en"].includes(state.settings.ai.lang) ? state.settings.ai.lang : getLang());
+/** A date range in a report's own language (the app may be in the other one). */
+function fmtRangeIn(lang, a, b) {
+  const f = new Intl.DateTimeFormat(locale(lang), { dateStyle: "medium", timeStyle: "short" });
+  return t("range", { a: f.format(a), b: f.format(b) }, lang);
+}
+const fmtDateIn = (lang, d) => new Intl.DateTimeFormat(locale(lang), { dateStyle: "medium", timeStyle: "short" }).format(d);
 /** 83000 -> "1:23" */
 const fmtClock = (ms) => {
   const sec = Math.max(0, Math.floor(ms / 1000));
@@ -1263,9 +1271,11 @@ function renderDigestInto(node, text) {
       }
       line.append(n);
     }
-    line.dir = "auto";
     return line;
   });
+  // One direction for the whole digest, by its language: lines that start with a name in the
+  // other script stay in place instead of flipping.
+  node.dir = textDirection(text);
   node.replaceChildren(...blocks);
 }
 
@@ -1363,7 +1373,7 @@ function showSummary(s) {
 }
 
 /** Earliest and latest post time (without spreading a huge array into Math.min). */
-function periodOf(recs) {
+function periodBounds(recs) {
   let lo = Infinity;
   let hi = -Infinity;
   for (const r of recs) {
@@ -1371,8 +1381,9 @@ function periodOf(recs) {
     if (x < lo) lo = x;
     if (x > hi) hi = x;
   }
-  return fmtRange(new Date(lo), new Date(hi));
+  return [new Date(lo), new Date(hi)];
 }
+const periodOf = (recs) => fmtRange(...periodBounds(recs));
 
 /** Summarize some of the collected messages (chosen in the messages panel). */
 async function runSummary(recs) {
@@ -1391,7 +1402,9 @@ async function runSummary(recs) {
       return openAISettings();
     }
     // Demo without a key: show a sample digest built locally.
-    showSummary({ text: localDigest(recs, { title: t("digest.title", { range: period }), range: period }), source: "manual",
+    const lang = reportLang();
+    const range = fmtRangeIn(lang, ...periodBounds(recs));
+    showSummary({ text: localDigest(recs, { title: t("digest.title", { range }, lang), range, lang }), source: "manual",
       recs: all, notice: () => t("ai.demoNote") });
     return;
   }
@@ -1992,8 +2005,10 @@ async function runDaily(manual) {
       scheduleRender();
     }
     if (abort.signal.aborted) return;
-    const title = t(manual ? "rep.heading" : "daily.heading", { date: fmtDate(now) });
-    const range = fmtRange(win.start, win.end);
+    // The report's own words are in the report's language, so it reads in one direction.
+    const lang = reportLang();
+    const title = t(manual ? "rep.heading" : "daily.heading", { date: fmtDateIn(lang, now) }, lang);
+    const range = fmtRangeIn(lang, win.start, win.end);
     let text;
     let notice = "";
     let meta = range;
@@ -2025,12 +2040,12 @@ async function runDaily(manual) {
         if (err instanceof AICancelled) throw err;
         // The report still goes out, as a basic digest that says why.
         const why = String(err.message || err).replace(/[*[\]]/g, "");
-        text = underTitle(localDigest(records, { title, range }), t("daily.aiFailed", { error: why }));
+        text = underTitle(localDigest(records, { title, range, lang }), t("daily.aiFailed", { error: why }, lang));
       } finally {
         cancelAnimationFrame(raf);
       }
     } else {
-      text = localDigest(records, { title, range });
+      text = localDigest(records, { title, range, lang });
       if (s.daily.ai && !activeKey() && records.length) notice = t(state.demo ? "ai.demoNote" : "ai.localNote");
     }
     if (abort.signal.aborted) return;

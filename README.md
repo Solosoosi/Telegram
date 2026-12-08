@@ -97,7 +97,9 @@ channels are merged, and each item links to its source messages.
      after each one.
 2. With a key, **Make report** writes an AI summary (without one, you get a basic digest: the
    latest messages per channel). Language Hebrew by default, English, or the language of the
-   messages. To summarize only some messages, open the collected messages, tick them, and click
+   messages. The whole report is written in that one language, names included (in Hebrew:
+   טסלה, not Tesla), so it reads cleanly right to left (or left to right). Every line is also sent
+   with an invisible direction mark, so Telegram never flips a line that starts with a foreign name. To summarize only some messages, open the collected messages, tick them, and click
    **Summarize N selected**.
 3. If the AI fails, the report still comes out as a basic digest that says why.
 4. **Copy** it, **Send** it in Telegram, or click **Export Excel**: the summary is added as an

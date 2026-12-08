@@ -4,7 +4,7 @@ import { buildPrompt, estimateTokens, MAX_INPUT_CHARS } from "../src/ai.js";
 import { buildRecord, KeywordMatcher, normalizeText } from "../src/core.js";
 import { isDue, lastSlot, nextReportAt, nextSlot, reportWindow, scheduleOf } from "../src/daily.js";
 import { DemoService } from "../src/demo.js";
-import { localDigest, normalizeDigest, parseInline, toPlain, toTelegramParts } from "../src/digest.js";
+import { localDigest, normalizeDigest, parseInline, textDirection, toPlain, toTelegramParts } from "../src/digest.js";
 import { buildWorkbook } from "../src/excel.js";
 import { DICTS, getLang, setLang, t } from "../src/i18n.js";
 import { validateCredentials } from "../src/storage.js";
@@ -92,12 +92,33 @@ describe("digest formatting", () => {
   });
   it("builds Telegram entities with UTF-16 offsets", () => {
     const [part] = toTelegramParts("**🚀 כותרת**\n• טקסט [מקור](https://t.me/a/1)");
-    expect(part.text).toBe("🚀 כותרת\n• טקסט מקור");
+    // Each line starts with a right-to-left mark (one UTF-16 unit), so it stays right to left.
+    expect(part.text).toBe("\u200f🚀 כותרת\n\u200f• טקסט מקור");
     expect(part.entities).toEqual([
-      { type: "bold", offset: 0, length: 8 },
-      { type: "link", offset: 16, length: 4, url: "https://t.me/a/1" },
+      { type: "bold", offset: 1, length: 8 },
+      { type: "link", offset: 18, length: 4, url: "https://t.me/a/1" },
     ]);
-    expect(part.text.slice(16, 20)).toBe("מקור");
+    expect(part.text.slice(18, 22)).toBe("מקור");
+  });
+  it("keeps a Hebrew line that starts with an English name right to left", () => {
+    const [part] = toTelegramParts("**Max Verstappen ניצח בגרנד פרי אבו דאבי**\nTesla ו-SpaceX ביטלו את שיחות המיזוג [Car News](https://t.me/car_news/1)");
+    for (const line of part.text.split("\n")) expect(line.startsWith("\u200f")).toBe(true);
+    expect(part.entities.find((e) => e.type === "link")).toMatchObject({ url: "https://t.me/car_news/1" });
+  });
+  it("marks English reports left to right, even when a line starts in Hebrew", () => {
+    const [part] = toTelegramParts("**Daily report**\nצה״ל said the border is quiet. [Source](https://t.me/a/1)");
+    for (const line of part.text.split("\n")) expect(line.startsWith("\u200e")).toBe(true);
+  });
+  it("finds the direction by the letters, not the links", () => {
+    expect(textDirection("עדכון קצר [Formula1](https://t.me/formula1/26332)")).toBe("rtl");
+    expect(textDirection("Short update [ערוץ](https://t.me/a/1)")).toBe("ltr");
+  });
+  it("reads links with invisible direction marks or a space before the address", () => {
+    for (const line of ["מקורות: [Formula1]\u200e(https://t.me/formula1/1)", "מקורות: \u200f[Formula1] (https://t.me/formula1/1)\u200f"]) {
+      const [part] = toTelegramParts(line);
+      expect(part.text).not.toMatch(/[[\]()]/);
+      expect(part.entities).toEqual([{ type: "link", offset: 9, length: 8, url: "https://t.me/formula1/1" }]);
+    }
   });
   it("splits long digests on line boundaries", () => {
     const text = Array.from({ length: 300 }, (_, i) => `• שורה מספר ${i} [קישור](https://t.me/a/${i})`).join("\n");
@@ -110,7 +131,7 @@ describe("digest formatting", () => {
     expect(parts.map((p) => p.text).join("\n").split("\n").length).toBe(300);
   });
   it("plain text keeps link targets", () => {
-    expect(toPlain("**א** [ב](https://x.io)")).toBe("א ב (https://x.io)");
+    expect(toPlain("**א** [ב](https://x.io)")).toBe("\u200fא ב (https://x.io)");
   });
   it("local digest groups by channel, in Hebrew", () => {
     const d = localDigest([rec("ידיעה ראשונה\nפרטים", 1), rec("ידיעה [שנייה]", 2, 5)], { title: "דוח", range: "היום" });
@@ -185,7 +206,8 @@ describe("AI prompt", () => {
     expect(p.user).toContain('link="https://t.me/news24/1"');
     expect(p.user).toContain('channel="חדשות 24"');
     expect(p.user).not.toMatch(/מרכאות" <\/post>/);
-    expect(p.user).toMatch(/Write the digest in Hebrew/);
+    expect(p.user).toMatch(/Write the whole digest in Hebrew/);
+    expect(p.user).toMatch(/Hebrew letters/); // names too, so it reads right to left
     expect(p.user).toContain('"הצפון"');
     expect(p.system).toMatch(/\*\*bold\*\*/);
   });
@@ -236,12 +258,12 @@ describe("demo Saved Messages", () => {
   it("records what would be sent", async () => {
     const svc = new DemoService();
     await svc.sendToSaved(toTelegramParts("**א**"));
-    expect(svc.saved[0]).toMatchObject({ text: "א", to: "me" });
+    expect(svc.saved[0]).toMatchObject({ text: "\u200fא", to: "me" });
   });
   it("can send to a chosen channel instead", async () => {
     const svc = new DemoService();
     await svc.send("@techbriefing_demo", toTelegramParts("דוח"));
-    expect(svc.saved[0]).toMatchObject({ text: "דוח", to: "Tech Briefing" });
+    expect(svc.saved[0]).toMatchObject({ text: "\u200fדוח", to: "Tech Briefing" });
     await expect(svc.send("@nope_channel", toTelegramParts("x"))).rejects.toThrow();
   });
 });
