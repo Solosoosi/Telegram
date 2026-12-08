@@ -255,7 +255,8 @@ describe("storage", () => {
     expect(s.daily).not.toHaveProperty("time");
     expect(s.daily).toMatchObject({ enabled: true, send: false, days: [0, 1, 2, 3, 4, 5, 6], style: "topics", target: "" });
     expect(s.ai).toMatchObject({ lang: "en", style: "topics", speed: "balanced" });
-    expect(s.view).toEqual({ sort: "new", hideRepeats: false, time: "", exportScope: "all" });
+    expect(s.view).toEqual({ sort: "new", hideRepeats: false, time: "", exportScope: "all", showMessages: false });
+    expect(s.report).toEqual({ period: "since", from: "", to: "" }); // reports start "since the last report"
     expect(s.excludes).toEqual([]);
     expect(s.options.skipForwarded).toBe(false);
     expect(s.channels).toEqual(["@a"]);

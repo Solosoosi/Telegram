@@ -107,7 +107,8 @@ export const DEFAULT_SETTINGS = {
   mode: "both",
   pollSeconds: 30,
   notify: { live: false },
-  view: { sort: "new", hideRepeats: false, time: "", exportScope: "all" },
+  view: { sort: "new", hideRepeats: false, time: "", exportScope: "all", showMessages: false },
+  report: { period: "since", from: "", to: "" }, // the period of a report made with "Make report"
   ai: { lang: "he", length: "medium", style: "topics", speed: "balanced", provider: "", geminiModel: "", geminiResolved: "" },
   daily: {
     enabled: false, times: ["08:00"], days: ALL_DAYS, style: "topics", length: "medium",
@@ -139,6 +140,7 @@ export function mergeSettings(saved) {
     notify: { ...d.notify, ...(s.notify || {}) },
     view: { ...d.view, ...(s.view || {}) },
     ai: { ...d.ai, ...(s.ai || {}) },
+    report: { ...d.report, ...(s.report || {}) },
     daily,
   };
 }

@@ -1,6 +1,6 @@
 import "./style.css";
 import {
-  AICancelled, buildPrompt, costUSD, estimateTokens, GEMINI_DEFAULT_MODEL, listGeminiModels, MAX_POST_CHARS, pickGeminiModel,
+  AICancelled, buildPrompt, GEMINI_DEFAULT_MODEL, listGeminiModels, pickGeminiModel,
   providerLabel, summarize,
 } from "./ai.js";
 import { Collector, humanError } from "./collector.js";
@@ -49,13 +49,13 @@ const state = {
   login: null, // credentials + session of this login (to re-save when the AI key changes)
   passphrase: null, // only when "Remember me" is used, to re-encrypt the saved login
   keys: { anthropic: "", gemini: "" }, // AI keys, stored with the login (never in plain settings)
-  aiScope: "all",
   aiBusy: false,
   aiAbort: null,
   summary: null, // {text, source:'manual'|'daily', notice, meta}
   dailyRunning: false,
-  dailyProgress: null, // {step:'collect'|'ai'|'send', startedAt, n?, ai?} while a report is made
+  dailyProgress: null, // {step:'collect'|'ai'|'send', startedAt, n?, ai?, inCard?} while a report is made
   dailyAbort: null,
+  reportCollector: null, // collecting the messages of a report (stopped by "Cancel")
   dailyMem: {}, // demo mode keeps the daily-report state in memory
   dailyTimer: null,
   history: [], // previous summaries and reports (demo: memory only)
@@ -495,6 +495,7 @@ function renderSetup() {
   $("#notify-live").checked = !!s.notify?.live && notifyAllowed();
   $("#tz-label").textContent = timeZoneLabel();
   updateModeHint();
+  renderAIControls(); // the report card shows how many channels and keywords it uses
 }
 
 function updateModeHint() {
@@ -637,6 +638,47 @@ function setupError(msg) {
 }
 
 // ================================================================ run
+/** Start a fresh set of collected messages (what the messages panel shows). */
+function newRecords(run) {
+  state.records = [];
+  state.newKeys.clear();
+  state.selected.clear();
+  state.channels.clear();
+  state.exported = 0;
+  state.visible = PAGE;
+  state.run = { failed: [], ...run };
+  state.run.highlighter = new KeywordMatcher(state.run.keywords, state.run.options).highlighter;
+  $("#run-panel").hidden = false;
+}
+
+/** Collector callbacks that fill the messages panel as messages arrive. */
+function collectHandlers(run) {
+  const mine = () => state.run === run; // a newer run replaced this one
+  return {
+    onStatus: (st) => {
+      if (!mine()) return;
+      run.phase = st.phase;
+      run.until = st.until;
+      scheduleRender();
+    },
+    onChannel: (ch) => {
+      if (!mine()) return;
+      state.channels.set(ch.peerId || `ref:${ch.ref}`, { ...ch });
+      scheduleRender();
+    },
+    onRecord: (rec) => {
+      if (!mine()) return;
+      state.records.push(rec);
+      if (rec.collectedVia === "Live") {
+        state.newKeys.add(rec.key);
+        queueLiveNotice(rec);
+      }
+      if (state.dailyProgress?.inCard) state.dailyProgress.found = state.records.length;
+      scheduleRender();
+    },
+  };
+}
+
 async function startRun() {
   setupError("");
   const s = state.settings;
@@ -649,38 +691,15 @@ async function startRun() {
   if (state.dailyRunning) return toast(t("daily.running"), "warn");
   if (state.records.length > state.exported && !confirm(t("run.confirmNew"))) return;
 
-  state.records = [];
-  state.newKeys.clear();
-  state.selected.clear();
-  state.channels.clear();
-  state.exported = 0;
-  state.visible = PAGE;
-  if (state.summary?.source === "manual") state.summary = null;
-  state.run = { start, end, mode: s.mode, keywords: [...s.keywords], excludes: [...s.excludes], options: { ...s.options }, failed: [] };
-  state.run.highlighter = new KeywordMatcher(state.run.keywords, state.run.options).highlighter;
-  $("#run-panel").hidden = false;
+  if (state.summary?.recs === state.records && !state.summary.busy) state.summary = null;
+  newRecords({ start, end, mode: s.mode, keywords: [...s.keywords], excludes: [...s.excludes], options: { ...s.options }, source: "collect" });
+  setMessagesOpen(true); // collecting by hand is done to look at the messages
   setRunning(true);
   renderAll();
   renderSummary();
 
   const collector = new Collector(state.service, {
-    onStatus: (st) => {
-      state.run.phase = st.phase;
-      state.run.until = st.until;
-      scheduleRender();
-    },
-    onChannel: (ch) => {
-      state.channels.set(ch.peerId || `ref:${ch.ref}`, { ...ch });
-      scheduleRender();
-    },
-    onRecord: (rec) => {
-      state.records.push(rec);
-      if (rec.collectedVia === "Live") {
-        state.newKeys.add(rec.key);
-        queueLiveNotice(rec);
-      }
-      scheduleRender();
-    },
+    ...collectHandlers(state.run),
     onLog: (level, msg) => toast(msg, level === "warn" ? "warn" : "info"),
   });
   state.collector = collector;
@@ -718,12 +737,32 @@ function scheduleRender() {
 }
 
 function renderAll() {
+  renderMessages();
+  renderAIControls();
+  if (!messagesOpen()) return; // folded away: nothing there to keep up to date
   renderStats();
   renderProgress();
   renderFilterOptions();
   renderResults();
-  renderAIControls();
   renderViewControls();
+}
+
+// ---- the messages panel (folded away unless wanted)
+const messagesOpen = () => !$("#msgs-body").hidden;
+function setMessagesOpen(open) {
+  if (state.settings.view.showMessages !== open) {
+    state.settings.view = { ...state.settings.view, showMessages: open };
+    saveSettings();
+  }
+  renderAll();
+}
+function renderMessages() {
+  const has = state.records.length > 0 || state.running;
+  const open = has && state.settings.view.showMessages;
+  $("#messages").hidden = !has;
+  $("#msgs-body").hidden = !open;
+  $("#msgs-toggle").setAttribute("aria-expanded", String(open));
+  setText($("#msgs-label"), t(open ? "msgs.hide" : "msgs.show", { n: fmtNum(state.records.length) }));
 }
 
 function renderStats() {
@@ -1003,11 +1042,14 @@ function renderSelectionBar() {
   $("#sel-bar").hidden = !state.records.length;
   $("#sel-count").textContent = state.selected.size ? t("res.selected", { n: fmtNum(state.selected.size) }) : "";
   $("#sel-clear").hidden = !state.selected.size;
+  const sum = $("#sel-summarize");
+  const n = state.selected.size || filteredRecords().length;
+  sum.hidden = !n;
+  setText(sum, t(state.selected.size ? "rep.sumSelected" : "rep.sumShown", { n: fmtNum(n) }));
+  sum.disabled = state.aiBusy || state.dailyRunning;
 }
 
 function onSelectionChanged() {
-  if (state.selected.size && state.aiScope === "all" && !onSelectionChanged.touched) state.aiScope = "selected";
-  if (!state.selected.size) state.aiScope = "all";
   renderSelectionBar();
   renderAIControls();
   renderExportScope();
@@ -1042,6 +1084,12 @@ function initResults() {
     onSelectionChanged();
   });
   $("#export-btn").addEventListener("click", exportExcel);
+  $("#sel-summarize").addEventListener("click", () => {
+    const recs = state.selected.size ? state.records.filter((r) => state.selected.has(r.key)) : filteredRecords();
+    runSummary(recs);
+    $("#report-card").scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+  $("#msgs-toggle").addEventListener("click", () => setMessagesOpen(!messagesOpen()));
 }
 
 // ================================================================ Excel
@@ -1102,7 +1150,7 @@ async function exportExcel() {
       const used = new Set(records.map((r) => r.channelId));
       chans = chans.filter((c) => used.has(c.peerId)); // no empty channel sheets
     }
-    const summary = state.summary?.source === "manual" && !state.summary.error ? state.summary.text : "";
+    const summary = state.summary?.recs === state.records && !state.summary.error && !state.summary.busy ? state.summary.text : "";
     await downloadWorkbook(records, meta, chans.map((c) => ({ title: c.title, source: c.source })),
       reportFileName(run.start, run.end), { summary });
     if (scope === "all") state.exported = records.length;
@@ -1115,56 +1163,64 @@ async function exportExcel() {
 }
 
 // ================================================================ AI summary
-function scopeRecords() {
-  if (state.aiScope === "selected" && state.selected.size) return state.records.filter((r) => state.selected.has(r.key));
-  return filteredRecords();
+const PERIOD_HOURS = { "24h": 24, "3d": 72, "7d": 168 };
+/** The period "Make report" covers: {start, end} or {error}. */
+function reportPeriod(now = new Date()) {
+  const r = state.settings.report;
+  if (r.period === "custom") {
+    const start = fromLocalInput(r.from);
+    let end = fromLocalInput(r.to);
+    if (!start || !end) return { error: t("run.errDates") };
+    if (end > now) end = new Date(now);
+    if (start >= end) return { error: t("run.errOrder") };
+    return { start, end };
+  }
+  if (PERIOD_HOURS[r.period]) return { start: new Date(now.getTime() - PERIOD_HOURS[r.period] * 3600e3), end: new Date(now) };
+  return reportWindow(daily.load().lastRun, now); // since the previous report
 }
 
-let estimateKey = "";
-function renderAIControls() {
-  const card = $("#ai-card");
-  card.hidden = !state.records.length && !state.summary;
-  if (card.hidden) return;
-  const [selBtn, allBtn] = $$("[data-scope]");
-  const shownCount = filteredRecords().length;
-  selBtn.textContent = t("ai.scopeSelected", { n: fmtNum(state.selected.size) });
-  allBtn.textContent = t("ai.scopeAll", { n: fmtNum(shownCount) });
-  selBtn.disabled = !state.selected.size || state.aiBusy;
-  allBtn.disabled = state.aiBusy;
-  if (state.aiScope === "selected" && !state.selected.size) state.aiScope = "all";
-  selBtn.setAttribute("aria-checked", String(state.aiScope === "selected"));
-  allBtn.setAttribute("aria-checked", String(state.aiScope === "all"));
-  $("#ai-lang").value = state.settings.ai.lang;
-  $("#ai-length").value = state.settings.ai.length;
-  $("#ai-style").value = state.settings.ai.style;
-  $("#ai-run").hidden = state.aiBusy;
-  $("#ai-cancel").hidden = !state.aiBusy;
-  for (const e of [$("#ai-lang"), $("#ai-length"), $("#ai-style"), $("#ai-focus")]) e.disabled = state.aiBusy;
+function setReport(patch) {
+  state.settings.report = { ...state.settings.report, ...patch };
+  saveSettings();
+  renderAIControls();
+}
 
-  // Cost estimate (cheap: character counts only).
-  const recs = scopeRecords();
-  const provider = activeProvider();
-  $("#ai-provider").textContent = t("ai.using", { provider: providerName(provider) });
-  const key = `${getLang()}:${state.aiScope}:${recs.length}:${recs[0]?.key || ""}:${provider}:${!!activeKey()}`;
-  if (key === estimateKey) return;
-  estimateKey = key;
-  if (!recs.length || (!activeKey() && state.demo)) {
-    $("#ai-estimate").textContent = "";
-    return;
+/** The report card: what a report will cover, and the state of its buttons. */
+function renderAIControls() {
+  const s = state.settings;
+  const busy = state.aiBusy || state.dailyRunning;
+  const n = s.channels.length;
+  const sources = $("#rep-sources");
+  setText(sources, n
+    ? t("rep.sources", { n: fmtNum(n), kw: s.keywords.length ? t("rep.kwSome", { n: fmtNum(s.keywords.length) }) : t("rep.kwNone") })
+    : t("rep.noChannels"));
+  sources.classList.toggle("is-warn", !n);
+
+  const period = s.report.period;
+  for (const b of $$("[data-period]")) {
+    b.setAttribute("aria-checked", String(b.dataset.period === period));
+    b.disabled = busy;
   }
-  let sample = "";
-  let chars = 0;
-  for (const r of recs) {
-    const len = Math.min(r.text.length, MAX_POST_CHARS) + 160;
-    chars += len;
-    if (sample.length < 20000) sample += r.text.slice(0, 400);
+  $("#rep-custom").hidden = period !== "custom";
+  for (const [id, key] of [["#rep-from", "from"], ["#rep-to", "to"]]) {
+    const input = $(id);
+    if (document.activeElement !== input) input.value = s.report[key];
+    input.disabled = busy;
   }
-  // Scale the token count of a sample to the whole input.
-  const tokens = Math.ceil(estimateTokens(sample) * (chars / Math.max(1, sample.length)) * 0.9) + 900;
-  const shown = fmtNum(Math.round(tokens / 100) * 100);
-  $("#ai-estimate").textContent = provider === "gemini"
-    ? t("ai.estimateFree", { tokens: shown })
-    : t("ai.estimate", { tokens: shown, cost: costUSD(tokens, 2000).toFixed(2) });
+  const win = reportPeriod();
+  const covers = $("#rep-covers");
+  const first = period === "since" && !daily.load().lastRun;
+  setText(covers, win.error || t(first ? "rep.coversFirst" : "rep.covers", { range: fmtRange(win.start, win.end) }));
+  covers.classList.toggle("is-error", !!win.error);
+
+  setText($("#ai-provider"), activeKey()
+    ? t("ai.using", { provider: providerName(activeProvider()) })
+    : t(state.demo ? "rep.demoAI" : "rep.noKey"));
+  $("#ai-lang").value = s.ai.lang;
+  for (const id of ["#daily-style", "#daily-length", "#ai-lang", "#ai-focus", "#daily-send", "#daily-ai", "#daily-excel"]) $(id).disabled = busy;
+  $("#rep-run").hidden = busy;
+  $("#ai-cancel").hidden = !busy;
+  if (state.records.length) renderSelectionBar();
 }
 
 // ---- providers & keys
@@ -1245,18 +1301,28 @@ function aiPhaseText(p) {
   return sent ? t("ai.phaseThinking", { service }) : t("ai.phaseSending", { n: fmtNum(p.n), service });
 }
 
+/** What a report being made is doing right now. */
+function reportStepText(p) {
+  if (p.step === "ai" && p.ai) return aiPhaseText(p.ai);
+  if (p.step === "send") return t("daily.stepSend", { name: targetName() || t("daily.targetMe") });
+  const text = t("daily.stepCollect", { n: fmtNum(p.n) });
+  return p.found ? `${text} ${t("rep.found", { n: fmtNum(p.found) })}` : text;
+}
+
 function renderAIStatus() {
-  const p = state.summary?.busy ? state.summary.progress : null;
+  const rp = state.dailyRunning && state.dailyProgress?.inCard ? state.dailyProgress : null;
+  const ai = rp ? (rp.step === "ai" ? rp.ai : null) : state.summary?.busy ? state.summary.progress : null;
+  const p = rp || ai;
   $("#ai-status").hidden = !p;
-  const slow = !!p && !p.writing && p.phase !== "retry" && Date.now() - p.startedAt > SLOW_MS;
+  const slow = !!ai && !ai.writing && ai.phase !== "retry" && Date.now() - ai.startedAt > SLOW_MS;
   $("#ai-slow").hidden = !slow;
   if (!p) return;
-  const text = aiPhaseText(p);
+  const text = rp ? reportStepText(rp) : aiPhaseText(ai);
   setText($("#ai-phase"), text);
   setText($("#ai-clock"), fmtClock(Date.now() - p.startedAt));
   if (slow) setText($("#ai-slow"), t("ai.slow"));
   // Screen readers hear each new step once (not every tick of a countdown).
-  const step = `${p.phase}:${p.attempt}:${p.writing}:${slow}`;
+  const step = `${rp?.step}:${ai?.phase}:${ai?.attempt}:${ai?.writing}:${slow}`;
   if (p.announced !== step) {
     p.announced = step;
     $("#ai-live").textContent = slow ? `${text} ${t("ai.slow")}` : text;
@@ -1282,10 +1348,12 @@ function renderSummary() {
   $("#ai-notice").textContent = notice || "";
   $("#ai-notice").hidden = !notice;
   $("#ai-notice").classList.toggle("is-error", !!s.error);
+  $("#ai-notice").classList.toggle("is-ok", !!s.ok && !s.error);
   $("#ai-meta").textContent = typeof s.meta === "function" ? s.meta() : s.meta || "";
   $("#ai-copy").hidden = !!s.busy || !s.text;
   $("#ai-send").hidden = !!s.busy || !s.text || !!s.error;
   $("#ai-send").textContent = sendLabel();
+  $("#rep-excel").hidden = !!s.busy || !s.text || s.recs !== state.records || !state.records.length;
   $("#ai-close").hidden = !!s.busy;
 }
 
@@ -1306,17 +1374,16 @@ function periodOf(recs) {
   return fmtRange(new Date(lo), new Date(hi));
 }
 
-async function runSummary() {
-  if (state.aiBusy) return;
-  const recs = scopeRecords();
+/** Summarize some of the collected messages (chosen in the messages panel). */
+async function runSummary(recs) {
+  if (state.aiBusy || state.dailyRunning) return;
   if (!recs.length) return toast(t("ai.nothing"), "warn");
   const s = state.settings;
-  s.ai = { ...s.ai, lang: $("#ai-lang").value, length: $("#ai-length").value, style: $("#ai-style").value };
-  saveSettings();
   const period = periodOf(recs);
   const opts = {
-    lang: s.ai.lang, length: s.ai.length, style: s.ai.style, focus: $("#ai-focus").value, period, keywords: state.run?.keywords || [],
+    lang: s.ai.lang, length: s.daily.length, style: s.daily.style, focus: $("#ai-focus").value, period, keywords: state.run?.keywords || [],
   };
+  const all = state.records; // the summary goes into this set's Excel file
 
   if (!activeKey()) {
     if (!state.demo) {
@@ -1325,7 +1392,7 @@ async function runSummary() {
     }
     // Demo without a key: show a sample digest built locally.
     showSummary({ text: localDigest(recs, { title: t("digest.title", { range: period }), range: period }), source: "manual",
-      notice: () => t("ai.demoNote") });
+      recs: all, notice: () => t("ai.demoNote") });
     return;
   }
 
@@ -1338,7 +1405,7 @@ async function runSummary() {
   const progress = {
     provider: activeProvider(), n: prompt.used, phase: "sending", attempt: 1, of: 1, writing: false, startedAt: Date.now(), phaseAt: Date.now(),
   };
-  const cur = { text: "", source: "manual", busy: true, progress, notice: notes.join(" ") };
+  const cur = { text: "", source: "manual", recs: all, busy: true, progress, notice: notes.join(" ") };
   showSummary(cur);
   startTicker();
   let raf = 0;
@@ -1357,7 +1424,8 @@ async function runSummary() {
     });
     const took = fmtClock(Date.now() - progress.startedAt);
     if (res.cutShort) notes.push(t("ai.cutShort"));
-    showSummary({ text: res.text, source: "manual", notice: notes.join(" "), meta: () => `${resultMeta(res)} · ${t("ai.took", { time: took })}` });
+    showSummary({ text: res.text, source: "manual", recs: all, notice: notes.join(" "),
+      meta: () => `${resultMeta(res)} · ${t("ai.took", { time: took })}` });
     addHistory({ source: "manual", text: res.text, count: prompt.used, period });
   } catch (err) {
     const partial = cur.text;
@@ -1365,7 +1433,7 @@ async function runSummary() {
       if (state.summary === cur) showSummary(partial ? { ...cur, busy: false } : null);
     } else {
       // Keep whatever arrived before the error.
-      showSummary({ text: partial, source: "manual", error: true,
+      showSummary({ text: partial, source: "manual", recs: all, error: true,
         notice: [err.message || String(err), partial ? t("ai.partial") : ""].filter(Boolean).join(" ") });
     }
   } finally {
@@ -1373,6 +1441,7 @@ async function runSummary() {
     state.aiBusy = false;
     state.aiAbort = null;
     renderSummary();
+    renderSelectionBar();
   }
 }
 
@@ -1408,26 +1477,44 @@ async function sendSummaryToTelegram() {
 }
 
 function initAI() {
-  for (const b of $$("[data-scope]")) {
+  for (const b of $$("[data-period]")) {
     b.addEventListener("click", () => {
-      state.aiScope = b.dataset.scope;
-      onSelectionChanged.touched = true;
-      renderAIControls();
+      const patch = { period: b.dataset.period };
+      if (patch.period === "custom" && !state.settings.report.from) {
+        const now = new Date();
+        Object.assign(patch, { from: toLocalInput(new Date(now.getTime() - 24 * 3600e3)), to: toLocalInput(now) });
+      }
+      setReport(patch);
+      if (patch.period === "custom") $("#rep-from").focus();
     });
   }
-  for (const id of ["#ai-lang", "#ai-length", "#ai-style"]) {
-    $(id).addEventListener("change", () => {
-      state.settings.ai = { ...state.settings.ai, lang: $("#ai-lang").value, length: $("#ai-length").value, style: $("#ai-style").value };
-      saveSettings();
-    });
-  }
-  $("#ai-run").addEventListener("click", runSummary);
-  $("#ai-focus").addEventListener("keydown", (e) => {
-    if (e.key === "Enter") runSummary();
+  $("#rep-sources").addEventListener("click", () => {
+    if (state.settings.channels.length) return;
+    $("#channel-input").scrollIntoView({ behavior: "smooth", block: "center" });
+    $("#channel-input").focus({ preventScroll: true });
   });
-  $("#ai-cancel").addEventListener("click", () => state.aiAbort?.abort());
+  $("#rep-from").addEventListener("change", (e) => setReport({ from: e.target.value }));
+  $("#rep-to").addEventListener("change", (e) => setReport({ to: e.target.value }));
+  $("#ai-lang").addEventListener("change", (e) => {
+    state.settings.ai = { ...state.settings.ai, lang: e.target.value };
+    saveSettings();
+  });
+  $("#rep-run").addEventListener("click", () => runDaily(true));
+  $("#ai-focus").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") runDaily(true);
+  });
+  $("#ai-cancel").addEventListener("click", () => {
+    if (state.dailyRunning) {
+      state.dailyAbort?.abort();
+      state.reportCollector?.stop();
+    } else state.aiAbort?.abort();
+  });
   $("#ai-copy").addEventListener("click", () => copyText(toPlain(state.summary?.text || ""), t("ai.copied")));
   $("#ai-send").addEventListener("click", sendSummaryToTelegram);
+  $("#rep-excel").addEventListener("click", () => {
+    state.settings.view = { ...state.settings.view, exportScope: "all" };
+    exportExcel();
+  });
   $("#ai-close").addEventListener("click", () => showSummary(null));
   $("#ai-history-btn").addEventListener("click", openHistory);
 
@@ -1577,7 +1664,6 @@ async function saveAISettings() {
 /** Keep the keys with the login: tab-only, or inside the encrypted vault with "Remember me". */
 async function saveKeys(changes) {
   state.keys = { ...state.keys, ...changes };
-  estimateKey = "";
   renderAIControls();
   if (state.demo) return;
   const data = { ...(state.login || tabLogin.load() || {}) };
@@ -1616,9 +1702,8 @@ function renderDaily() {
   $("#daily-excel").checked = d.excel;
   $("#daily-notify").checked = d.notify && notifyAllowed();
   renderDailyStatus();
-  $("#daily-now").disabled = state.dailyRunning || state.running;
-  $("#history-btn").disabled = false;
   renderSendLabel();
+  renderAIControls();
 }
 
 /** The report times. Rebuilt only when their number changes, so a time being edited keeps its focus. */
@@ -1696,11 +1781,10 @@ function renderSendLabel() {
 /** "Next report / last report", or what a report being made is doing right now. */
 function renderDailyStatus() {
   const box = $("#daily-status");
-  const p = state.dailyRunning ? state.dailyProgress : null;
+  // A report shown in the report card isn't repeated here.
+  const p = state.dailyRunning && !state.dailyProgress?.inCard ? state.dailyProgress : null;
   if (p) {
-    const text = p.step === "ai" && p.ai ? aiPhaseText(p.ai)
-      : p.step === "send" ? t("daily.stepSend", { name: targetName() || t("daily.targetMe") })
-      : t("daily.stepCollect", { n: fmtNum(p.n) });
+    const text = reportStepText(p);
     let line = $(".daily-run", box);
     if (!line) {
       line = el("span", "daily-run");
@@ -1733,7 +1817,7 @@ function renderDailyStatus() {
       const last = daily.load();
       if (!last.lastText) return;
       showSummary({ text: last.lastText, source: "daily" });
-      $("#ai-card").scrollIntoView({ behavior: "smooth", block: "start" });
+      $("#report-card").scrollIntoView({ behavior: "smooth", block: "start" });
     });
     box.append(view);
   }
@@ -1825,8 +1909,6 @@ function initDaily() {
     renderTargetState();
   });
   $("#daily-target-pick").addEventListener("click", () => openPicker("target"));
-  $("#daily-now").addEventListener("click", () => runDaily(true));
-  $("#history-btn").addEventListener("click", openHistory);
 }
 
 let dailyWaitShown = false;
@@ -1852,90 +1934,149 @@ function underTitle(text, line) {
   return i < 0 ? `${text}\n${line}` : `${text.slice(0, i)}\n${line}${text.slice(i)}`;
 }
 
+/**
+ * Make a report: collect the messages of the period, summarize them and send the summary.
+ * @param manual "Make report" was pressed (otherwise it's a scheduled report)
+ */
 async function runDaily(manual) {
-  if (state.dailyRunning) return;
-  if (state.running) return toast(t("daily.wait"), "warn");
+  if (state.dailyRunning || (manual && state.aiBusy)) return;
+  if (state.running) return toast(t(manual ? "rep.busyCollect" : "daily.wait"), "warn");
   const s = state.settings;
   const st = daily.load();
   const now = new Date();
   if (!s.channels.length) {
-    daily.save({ ...st, lastAttempt: now.toISOString() });
+    if (!manual) daily.save({ ...st, lastAttempt: now.toISOString() });
     return toast(t("daily.noChannels"), manual ? "warn" : "error");
   }
-  const win = reportWindow(st.lastRun, now);
+  const win = manual ? reportPeriod(now) : reportWindow(st.lastRun, now);
+  if (win.error) {
+    toast(win.error, "warn");
+    return $(s.report.period === "custom" ? "#rep-from" : "#rep-run").focus();
+  }
+  // Messages collected by hand and not saved yet are only replaced when asked to.
+  const unsaved = state.run?.source === "collect" && state.records.length > state.exported;
+  if (manual && unsaved && !confirm(t("run.confirmNew"))) return;
+  const fill = manual || !state.records.length || state.run?.source === "report"; // show these messages in the panel
+  // A scheduled report doesn't cover a summary the user is reading or waiting for.
+  const inCard = manual || (!state.aiBusy && (!state.summary || state.summary.source === "daily"));
+  const sinceLast = !manual || s.report.period !== "custom"; // a report up to now: the next "since the last report" starts here
+
   const abort = new AbortController();
   state.dailyAbort = abort;
   state.dailyRunning = true;
-  state.dailyProgress = { step: "collect", n: s.channels.length, startedAt: Date.now() };
-  daily.save({ ...st, lastAttempt: now.toISOString() });
+  state.dailyProgress = { step: "collect", n: s.channels.length, startedAt: Date.now(), inCard };
+  if (!manual) daily.save({ ...st, lastAttempt: now.toISOString() });
+  const run = {
+    start: win.start, end: win.end, mode: "history", keywords: [...s.keywords], excludes: [...s.excludes], options: { ...s.options },
+    source: "report", doHistory: true, doLive: false,
+  };
+  if (fill) newRecords(run);
+  const cur = { text: "", source: "daily", busy: true };
+  if (inCard) showSummary(cur);
+  renderAll();
   renderDaily();
   startTicker();
   try {
-    const collector = new Collector(state.service, { onLog: (level, msg) => level === "warn" && console.warn(msg) });
+    const collector = new Collector(state.service, {
+      ...(fill ? collectHandlers(state.run) : {}),
+      onLog: (level, msg) => level === "warn" && console.warn(msg),
+    });
+    state.reportCollector = collector;
     const records = await collector.run({
       channels: [...s.channels], keywords: s.keywords, excludes: s.excludes, options: s.options, start: win.start, end: win.end,
       mode: "history",
     });
+    if (fill && state.run === run) {
+      run.phase = abort.signal.aborted ? "stopped" : "done";
+      run.failed = collector.summary.failed;
+      scheduleRender();
+    }
     if (abort.signal.aborted) return;
-    const title = t("daily.heading", { date: fmtDate(now) });
+    const title = t(manual ? "rep.heading" : "daily.heading", { date: fmtDate(now) });
     const range = fmtRange(win.start, win.end);
     let text;
     let notice = "";
+    let meta = range;
     if (s.daily.ai && activeKey() && records.length) {
-      const prompt = buildPrompt(records, { lang: s.ai.lang, length: s.daily.length, style: s.daily.style, period: range, keywords: s.keywords });
-      const ai = { provider: activeProvider(), n: prompt.used, phase: "sending", attempt: 1, of: 1, writing: false, phaseAt: Date.now() };
+      const prompt = buildPrompt(records, {
+        lang: s.ai.lang, length: s.daily.length, style: s.daily.style, period: range, keywords: s.keywords,
+        focus: manual ? $("#ai-focus").value : "",
+      });
+      const ai = {
+        provider: activeProvider(), n: prompt.used, phase: "sending", attempt: 1, of: 1, writing: false, startedAt: Date.now(), phaseAt: Date.now(),
+      };
       state.dailyProgress = { ...state.dailyProgress, step: "ai", ai };
+      let raf = 0;
       try {
         const res = await summarizeWith(prompt, {
           signal: abort.signal,
           onStatus: (x) => Object.assign(ai, x, { phaseAt: Date.now() }),
-          onText: (snapshot) => (ai.writing = !!snapshot),
+          onText: (snapshot) => {
+            ai.writing = !!snapshot;
+            cur.text = snapshot; // shown while it's being written
+            if (!raf && state.summary === cur) raf = requestAnimationFrame(() => ((raf = 0), state.summary === cur && renderSummary()));
+          },
         });
         text = `**${title}**\n${range}\n\n${res.text}`;
+        meta = `${range} · ${resultMeta(res)}`;
         if (prompt.used < prompt.total) notice = t("ai.truncated", { used: fmtNum(prompt.used), total: fmtNum(prompt.total) });
+        if (res.cutShort) notice = [notice, t("ai.cutShort")].filter(Boolean).join(" ");
       } catch (err) {
         if (err instanceof AICancelled) throw err;
         // The report still goes out, as a basic digest that says why.
         const why = String(err.message || err).replace(/[*[\]]/g, "");
         text = underTitle(localDigest(records, { title, range }), t("daily.aiFailed", { error: why }));
+      } finally {
+        cancelAnimationFrame(raf);
       }
     } else {
       text = localDigest(records, { title, range });
-      if (s.daily.ai && !activeKey() && records.length) notice = t("ai.localNote");
+      if (s.daily.ai && !activeKey() && records.length) notice = t(state.demo ? "ai.demoNote" : "ai.localNote");
     }
+    if (abort.signal.aborted) return;
     let sendFailed = "";
     if (s.daily.send) {
       state.dailyProgress = { ...state.dailyProgress, step: "send" };
+      renderAIStatus();
       renderDailyStatus();
       try {
         await state.service.send(s.daily.target, toTelegramParts(text));
       } catch (err) {
-        sendFailed = sendError(err); // keep the report anyway; it can be sent again from the summary card
+        sendFailed = sendError(err); // keep the report anyway; it can be sent again from the report card
       }
     }
     if (s.daily.excel && records.length) {
-      const run = {
-        start: win.start, end: win.end, mode: "history", keywords: s.keywords, excludes: s.excludes, options: s.options,
-        doHistory: true, doLive: false,
-      };
       const chans = collector.summary.channels;
       await downloadWorkbook(records, buildMeta(run, chans, collector.summary.failed),
         chans.map((c) => ({ title: c.title, source: c.source })), reportFileName(win.start, win.end), { summary: text });
+      if (fill && state.run === run) state.exported = state.records.length;
     }
-    daily.save({ lastRun: now.toISOString(), lastAttempt: now.toISOString(), lastCount: records.length, lastText: text });
-    addHistory({ source: "daily", text, count: records.length, period: range });
-    // Don't cover a summary the user is reading or waiting for.
-    if (!state.aiBusy && (manual || !state.summary || state.summary.source === "daily")) showSummary({ text, source: "daily", notice });
-    toast(t("daily.done", { n: fmtNum(records.length) }) + (s.daily.send && state.demo ? " " + t("ai.demoSend") : ""));
+    if (sinceLast) daily.save({ lastRun: now.toISOString(), lastAttempt: now.toISOString(), lastCount: records.length, lastText: text });
+    addHistory({ source: manual ? "report" : "daily", text, count: records.length, period: range });
+    if (inCard && (state.summary === cur || !state.aiBusy)) {
+      const ok = !notice && !sendFailed && s.daily.send && !state.demo; // only good news: shown in green
+      if (sendFailed) notice = [notice, t("ai.sendFailed", { error: sendFailed })].filter(Boolean).join(" ");
+      else if (s.daily.send) notice = [notice, state.demo ? t("ai.demoSend") : t("rep.sentTo", { name: targetName() || t("daily.targetMe") })].filter(Boolean).join(" ");
+      showSummary({ text, source: "daily", notice, meta, ok, error: !!sendFailed, recs: fill ? state.records : undefined });
+    }
+    toast(t("daily.done", { n: fmtNum(records.length) }));
     if (sendFailed) toast(t("ai.sendFailed", { error: sendFailed }), "error", 12000);
     if (s.daily.notify) notify(t("notify.daily"), t("notify.dailyBody", { n: fmtNum(records.length) }), "tg-daily");
   } catch (err) {
-    if (!(err instanceof AICancelled) && !abort.signal.aborted) toast(t("daily.failed", { error: humanError(err) }), "error", 8000);
+    if (!(err instanceof AICancelled) && !abort.signal.aborted) {
+      const msg = t("daily.failed", { error: humanError(err) });
+      if (state.summary === cur) showSummary({ text: "", source: "daily", error: true, notice: msg });
+      else toast(msg, "error", 8000);
+    }
   } finally {
+    if (state.summary === cur && cur.busy) showSummary(null); // cancelled
     state.dailyRunning = false;
     state.dailyProgress = null;
     state.dailyAbort = null;
+    state.reportCollector = null;
+    renderAll();
     renderDaily();
+    renderSummary();
   }
 }
 
@@ -1961,7 +2102,8 @@ function renderHistory() {
     li.tabIndex = 0;
     li.setAttribute("role", "button");
     const top = el("div", "history-top");
-    top.append(el("span", `history-src${h.source === "daily" ? " is-daily" : ""}`, t(h.source === "daily" ? "hist.daily" : "hist.manual")));
+    const label = { daily: "hist.daily", report: "hist.report" }[h.source] || "hist.manual";
+    top.append(el("span", `history-src${h.source === "manual" ? "" : " is-daily"}`, t(label)));
     const when = new Date(h.at);
     if (!isNaN(when)) top.append(el("span", "", fmtDate(when)));
     if (h.count) top.append(el("span", "", t("hist.count", { n: fmtNum(h.count) })));
@@ -1971,8 +2113,8 @@ function renderHistory() {
     li.append(top, line);
     const open = () => {
       dlg.close();
-      showSummary({ text: h.text, source: h.source === "daily" ? "daily" : "history", meta: h.period || "" });
-      $("#ai-card").scrollIntoView({ behavior: "smooth", block: "start" });
+      showSummary({ text: h.text, source: h.source === "manual" ? "history" : "daily", meta: h.period || "" });
+      $("#report-card").scrollIntoView({ behavior: "smooth", block: "start" });
     };
     li.addEventListener("click", open);
     li.addEventListener("keydown", (e) => {

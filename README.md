@@ -3,7 +3,7 @@
 Collects messages (text and links) from Telegram channels you choose, filters them by keyword,
 and saves them to an Excel report. It can collect **past messages (chat history)** and
 **new incoming messages (live)** in the same run. The web app can also **compress many posts
-into one AI summary** and send you a **daily report** in Telegram.
+into one AI summary** and send you a **report** in Telegram, when you ask or at set times.
 
 There are two versions with the same features and the same Excel layout:
 
@@ -11,7 +11,7 @@ There are two versions with the same features and the same Excel layout:
 |---|---|---|
 | How you use it | Open a website. Nothing to install | Run on your computer |
 | Interface | Graphical, **Hebrew first** (English available) | Command line + `config.yaml` (English) |
-| AI summary & daily report | Yes | No |
+| AI summary & reports in Telegram | Yes | No |
 | Hosting | On your own computer (private), or GitHub Pages for testing | Your own machine |
 | Good for | Everyday use, any device | Long unattended runs, automation |
 
@@ -41,36 +41,45 @@ your messages. The Excel file is created in your browser too.
 
 ## Using it
 
+The app is built around one thing: **a report on your channels, whenever you want it.**
+
 1. **Log in.** Enter your api_id and api_hash from <https://my.telegram.org> (*API development
    tools*) and your phone number, or click **Load credentials file** to use a `credentials.ini`
    file. The same file works with the Python version, and **Save as file** creates one.
    Then enter the code Telegram sends you, plus your 2-step-verification password if you have one.
-2. **Channels.** Type `@username`, a `t.me` link or a channel ID, or click **Browse my channels**
-   to pick from the channels and groups you've joined, including private ones.
-3. **Keywords.** Add as many as you like, choose **Any** or **All**, and switch on case-sensitive,
-   whole-words or search-inside-links matching if you need them. With no keywords, every
-   message is collected. Hebrew keywords also match text with niqqud, any style of
-   gershayim/geresh (`צה"ל` = `צה״ל` = `צה''ל`), and, with *whole words*, the prefixes
+2. **Channels** (side panel). Type `@username`, a `t.me` link or a channel ID, or click
+   **Browse my channels** to pick from the channels and groups you've joined, including private ones.
+3. **Keywords** (optional). With no keywords, the report covers every message. Add as many as you
+   like, choose **Any** or **All**, and switch on case-sensitive, whole-words or
+   search-inside-links matching if you need them. Hebrew keywords also match text with niqqud,
+   any style of gershayim/geresh (`צה"ל` = `צה״ל` = `צה''ל`), and, with *whole words*, the prefixes
    ו ה ב כ ל מ ש (`ביטקוין` finds `והביטקוין` but not `ביטקוינים`).
    - **Leave out messages with:** words that drop a message even when it matches a keyword
      (handy against ads and promos).
    - **Skip forwarded messages:** keep only what the channels wrote themselves.
-4. **Period and method.** Pick *From* and *To* (or use the quick buttons), then choose
-   *History + Live*, *History* or *Live only*. With a *To* date in the future, the app keeps
-   listening for new messages until then. Switch on **Browser notification for new messages**
-   to be told about new live messages while the tab is in the background.
-5. Click **Start collecting**. Results appear as they come in, with keyword highlights and
-   direct links. Above the results you can:
-   - search, and filter by channel or by time (*last hour*, *6 hours*, *24 hours*);
-   - sort newest or oldest first;
-   - **Hide repeats:** the same post published again (in the same channel or in others) is shown
-     once, marked *Also in: …* or *Posted N times*;
-   - **Export Excel** at any time, including while it is still listening, with **All**, only the
-     messages **Shown** (with the filters) or only the **Selected** ones. The file's summary sheet
-     says which.
+4. **The Report card** (the main screen; on a phone it comes first):
+   - **Period:** *Since last report* (the default; the first report covers the last 24 hours),
+     *24 hours*, *3 days*, *Week*, or *Other* to choose the dates.
+   - **Style** (by topic, headlines only, timeline), **length** and **language**.
+   - **Send to Telegram:** to your Saved Messages (the default) or a channel or group you can post
+     in (type `@name`, a `t.me` link or an ID, or click **Choose**).
+   - **More options:** a focus for the summary ("only the north"), AI on/off, and also downloading
+     an Excel file.
+   - Click **Make report**. The card shows each step (collecting, summarizing, sending) with a timer,
+     and **Cancel** stops it. The finished report appears in the card, with **Copy**,
+     **Export Excel** (all messages plus the summary) and **Send** again.
+5. **The collected messages are folded away.** Click *Show the collected messages* under the report
+   to see them. There you can search, filter by channel or time, sort, **Hide repeats** (the same
+   post published again is shown once, marked *Also in: …*), select messages and **Summarize**
+   just those, and **Export Excel** with **All**, the **Shown** or the **Selected** messages.
 
-Your channels, keywords and options (including the result view) are remembered in your browser,
-but the dates are chosen each time.
+**Collect by hand (advanced)**, at the bottom of the side panel, is for browsing messages without
+a report: choose *From* and *To*, then *History + Live*, *History* or *Live only*. With a *To* date
+in the future the app keeps listening for new messages until then, and can show a **browser
+notification** for new ones while the tab is in the background. Messages collected this way open
+the messages panel.
+
+Your channels, keywords and report options are remembered in your browser.
 
 ## AI summary
 
@@ -84,17 +93,16 @@ channels are merged, and each item links to its source messages.
      or you can choose one. The free tier has daily limits that are plenty for a few summaries a day.
    - **Claude (Anthropic) · paid.** Create a key in the Claude Console at
      <https://platform.claude.com/settings/keys>. API usage is billed by Anthropic, separately
-     from a Claude.ai subscription. A typical summary costs a few cents; the app shows an estimate
-     before you run it and the actual cost afterwards.
-2. After collecting, tick the messages you want (or **Select all shown**), or leave nothing ticked
-   to summarize everything that is currently shown (search and channel filter apply).
-3. Choose the language (Hebrew by default, English, or the language of the messages), the length,
-   the style (**By topic**, **Headlines only** or **Timeline**) and, optionally, a focus
-   ("only the north", "only economics"), then click **Summarize**.
-4. **Copy** it, **Send** it in Telegram (to your Saved Messages, or to the chat chosen under
-   *Daily report → Send to*), or click **Export Excel**: the summary is added as an *AI Summary* sheet.
-5. **History** (in the summary card or under the daily report) keeps the last 20 summaries and
-   daily reports on this device, so you can open them again. They are deleted when you log out,
+     from a Claude.ai subscription. A typical summary costs a few cents; the app shows the actual cost
+     after each one.
+2. With a key, **Make report** writes an AI summary (without one, you get a basic digest: the
+   latest messages per channel). Language Hebrew by default, English, or the language of the
+   messages. To summarize only some messages, open the collected messages, tick them, and click
+   **Summarize N selected**.
+3. If the AI fails, the report still comes out as a basic digest that says why.
+4. **Copy** it, **Send** it in Telegram, or click **Export Excel**: the summary is added as an
+   *AI Summary* sheet.
+5. **History** (in the Report card) keeps the last 20 reports and summaries on this device, so you can open them again. They are deleted when you log out,
    or with **Delete history**.
 
 **While you wait** the card shows what is happening (sending, reading and thinking, writing) and
@@ -119,23 +127,18 @@ may use what you send to improve its products, and people may read it.** That is
 news channels; for private groups prefer Claude or a paid Google account. Keys are stored like your
 Telegram login: for this tab only, or encrypted on the device with "Remember me".
 
-## Daily report
+## Automatic report
 
-In the setup panel, under **Daily report**, switch on *Send me a daily report*. You can choose:
+In the side panel, under **Automatic report**, switch on *Make reports automatically* and choose:
 
 - **Times:** up to 4 times a day (*+ Add a time*).
 - **Days:** any days of the week (*Every day* / *Not on Saturday* are one click).
-- **Report:** its own style (by topic, headlines only, timeline) and length.
-- **Summarize with AI** (or a basic digest without a key). If the AI fails, the report still goes
-  out as a basic digest that says why.
-- **Send in Telegram**, to **your Saved Messages** (the default) or to a channel or group you can
-  post in: type `@name`, a `t.me` link or an ID, or click **Choose**. The app checks it right away.
-  If sending fails, the report is kept and shown in the app so you can send it by hand.
-- **Also download an Excel file**, and a **browser notification** when the report is ready.
+- A **browser notification** when the report is ready.
 
-At each report time the app collects everything posted since the last report in your saved
-channels (with your keywords and filters) and makes the report. While it works, the panel shows
-each step with a timer. **Make a report now** runs it immediately.
+At each time the app makes a report with the settings of the Report card (style, length, language,
+where to send it, AI, Excel), covering everything posted since the previous report. If sending
+fails, the report is kept and shown in the app so you can send it by hand. The side panel shows
+when the next report is due and opens the last one.
 
 The report runs inside the open app, so keep the page open (a pinned tab works). If the computer
 was off or the page was closed at report time, the report is made as soon as you open the app

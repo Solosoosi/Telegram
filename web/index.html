@@ -202,9 +202,37 @@
             </div>
           </div>
 
-          <div class="setup-section">
+          <div class="setup-section daily-section">
+            <h2 data-i18n="daily.title"></h2>
+            <label class="switch"><input id="daily-enabled" type="checkbox" /><span></span><em data-i18n="daily.enable"></em></label>
+            <div id="daily-fields" class="daily-fields">
+              <div class="field">
+                <span data-i18n="daily.times"></span>
+                <div id="daily-times" class="time-list"></div>
+              </div>
+              <div class="field">
+                <span class="field-head">
+                  <span data-i18n="daily.days"></span>
+                  <span class="day-presets">
+                    <button type="button" class="btn btn-link btn-xs" data-days="all" data-i18n="daily.everyDay"></button>
+                    <button type="button" class="btn btn-link btn-xs" data-days="nosat" data-i18n="daily.noSat"></button>
+                  </span>
+                </span>
+                <div id="daily-days" class="day-picks" role="group" data-i18n-aria="daily.days"></div>
+              </div>
+              <label class="switch"><input id="daily-notify" type="checkbox" /><span></span><em data-i18n="daily.notify"></em></label>
+              <p class="hint" data-i18n="daily.explain"></p>
+            </div>
+            <p id="daily-status" class="daily-status" aria-live="polite"></p>
+          </div>
+
+          <details id="advanced" class="setup-section advanced">
+            <summary>
+              <span data-i18n="setup.advanced"></span>
+              <span class="hint" data-i18n="setup.advancedHint"></span>
+            </summary>
             <div class="section-head">
-              <h2 data-i18n="setup.period"></h2>
+              <h3 class="sub-head" data-i18n="setup.period"></h3>
               <span id="tz-label" class="muted small" dir="ltr"></span>
             </div>
             <label class="field">
@@ -227,10 +255,7 @@
               <button type="button" data-preset="+1h" data-i18n="preset.+1h"></button>
               <button type="button" data-preset="+1d" data-i18n="preset.+1d"></button>
             </div>
-          </div>
-
-          <div class="setup-section">
-            <h2 data-i18n="setup.method"></h2>
+            <h3 class="sub-head" data-i18n="setup.method"></h3>
             <div class="segmented" role="radiogroup" data-i18n-aria="setup.method">
               <button type="button" data-mode="both" role="radio" data-i18n="mode.both"></button>
               <button type="button" data-mode="history" role="radio" data-i18n="mode.history"></button>
@@ -238,136 +263,96 @@
             </div>
             <p id="mode-hint" class="hint"></p>
             <label id="notify-live-row" class="switch notify-row"><input id="notify-live" type="checkbox" /><span></span><em data-i18n="setup.notifyLive"></em></label>
-          </div>
+            <p id="setup-error" class="form-error" role="alert" hidden></p>
+            <button id="run-btn" class="btn btn-secondary btn-block" type="button" data-i18n="run.start"></button>
+            <button id="stop-btn" class="btn btn-danger btn-block" type="button" hidden></button>
+          </details>
+        </aside>
 
-          <p id="setup-error" class="form-error" role="alert" hidden></p>
-          <button id="run-btn" class="btn btn-primary btn-block btn-lg" type="button" data-i18n="run.start"></button>
-          <button id="stop-btn" class="btn btn-danger btn-block btn-lg" type="button" hidden></button>
+        <div class="main-col">
+          <!-- The report: the main thing this app does -->
+          <section id="report-card" class="card report-card">
+            <div class="ai-head">
+              <h2><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3Z" /></svg><span data-i18n="rep.title"></span></h2>
+              <span class="ai-head-info">
+                <button id="ai-provider" class="btn btn-link btn-sm" type="button"></button>
+                <button id="ai-history-btn" class="btn btn-link btn-sm" type="button" data-i18n="ai.history"></button>
+              </span>
+            </div>
+            <p id="rep-sources" class="rep-sources"></p>
 
-          <div class="setup-section daily-section">
-            <h2 data-i18n="daily.title"></h2>
-            <label class="switch"><input id="daily-enabled" type="checkbox" /><span></span><em data-i18n="daily.enable"></em></label>
-            <div id="daily-fields" class="daily-fields">
-              <div class="field">
-                <span data-i18n="daily.times"></span>
-                <div id="daily-times" class="time-list"></div>
+            <div class="rep-grid">
+              <div class="rep-row">
+                <span class="rep-label" data-i18n="rep.period"></span>
+                <div class="segmented segmented-sm rep-period" role="radiogroup" data-i18n-aria="rep.period">
+                  <button type="button" role="radio" data-period="since" data-i18n="rep.since"></button>
+                  <button type="button" role="radio" data-period="24h" data-i18n="rep.24h"></button>
+                  <button type="button" role="radio" data-period="3d" data-i18n="rep.3d"></button>
+                  <button type="button" role="radio" data-period="7d" data-i18n="rep.7d"></button>
+                  <button type="button" role="radio" data-period="custom" data-i18n="rep.custom"></button>
+                </div>
               </div>
-              <div class="field">
-                <span class="field-head">
-                  <span data-i18n="daily.days"></span>
-                  <span class="day-presets">
-                    <button type="button" class="btn btn-link btn-xs" data-days="all" data-i18n="daily.everyDay"></button>
-                    <button type="button" class="btn btn-link btn-xs" data-days="nosat" data-i18n="daily.noSat"></button>
-                  </span>
-                </span>
-                <div id="daily-days" class="day-picks" role="group" data-i18n-aria="daily.days"></div>
+              <div id="rep-custom" class="rep-row rep-custom" hidden>
+                <label class="mini-field"><span data-i18n="setup.from"></span><input id="rep-from" type="datetime-local" /></label>
+                <label class="mini-field"><span data-i18n="setup.to"></span><input id="rep-to" type="datetime-local" /></label>
               </div>
-              <div class="field">
-                <span data-i18n="daily.content"></span>
-                <div class="inline-selects">
-                  <select id="daily-style" data-i18n-aria="ai.style">
+              <p id="rep-covers" class="hint rep-covers"></p>
+
+              <div class="rep-row rep-selects">
+                <label class="mini-field">
+                  <span data-i18n="ai.style"></span>
+                  <select id="daily-style">
                     <option value="topics" data-i18n="ai.styleTopics"></option>
                     <option value="headlines" data-i18n="ai.styleHeadlines"></option>
                     <option value="timeline" data-i18n="ai.styleTimeline"></option>
                   </select>
-                  <select id="daily-length" data-i18n-aria="ai.length">
+                </label>
+                <label class="mini-field">
+                  <span data-i18n="ai.length"></span>
+                  <select id="daily-length">
                     <option value="short" data-i18n="ai.short"></option>
                     <option value="medium" data-i18n="ai.medium"></option>
                     <option value="detailed" data-i18n="ai.detailed"></option>
                   </select>
+                </label>
+                <label class="mini-field">
+                  <span data-i18n="ai.lang"></span>
+                  <select id="ai-lang">
+                    <option value="he" data-i18n="ai.langHe"></option>
+                    <option value="en" data-i18n="ai.langEn"></option>
+                    <option value="auto" data-i18n="ai.langAuto"></option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="rep-send">
+                <label class="switch"><input id="daily-send" type="checkbox" /><span></span><em data-i18n="rep.send"></em></label>
+                <div id="daily-target-row" class="target-field">
+                  <div class="add-row">
+                    <input id="daily-target" data-i18n-ph="daily.targetPh" data-i18n-aria="daily.target" autocomplete="off" spellcheck="false" dir="auto" />
+                    <button id="daily-target-pick" class="btn btn-secondary" type="button" data-i18n="daily.targetPick"></button>
+                  </div>
+                  <p id="daily-target-state" class="hint"></p>
                 </div>
               </div>
-              <div class="toggles">
-                <label class="switch"><input id="daily-ai" type="checkbox" /><span></span><em data-i18n="daily.ai"></em></label>
-                <label class="switch"><input id="daily-send" type="checkbox" /><span></span><em data-i18n="daily.send"></em></label>
-              </div>
-              <div id="daily-target-row" class="field target-field">
-                <span data-i18n="daily.target"></span>
-                <div class="add-row">
-                  <input id="daily-target" data-i18n-ph="daily.targetPh" autocomplete="off" spellcheck="false" dir="auto" />
-                  <button id="daily-target-pick" class="btn btn-secondary" type="button" data-i18n="daily.targetPick"></button>
+
+              <details class="rep-more">
+                <summary data-i18n="rep.more"></summary>
+                <div class="rep-more-body">
+                  <input id="ai-focus" class="ai-focus" data-i18n-ph="ai.focusPh" data-i18n-aria="rep.focus" autocomplete="off" dir="auto" maxlength="300" />
+                  <div class="toggles">
+                    <label class="switch"><input id="daily-ai" type="checkbox" /><span></span><em data-i18n="daily.ai"></em></label>
+                    <label class="switch"><input id="daily-excel" type="checkbox" /><span></span><em data-i18n="daily.excel"></em></label>
+                  </div>
                 </div>
-                <p id="daily-target-state" class="hint"></p>
-              </div>
-              <div class="toggles">
-                <label class="switch"><input id="daily-excel" type="checkbox" /><span></span><em data-i18n="daily.excel"></em></label>
-                <label class="switch"><input id="daily-notify" type="checkbox" /><span></span><em data-i18n="daily.notify"></em></label>
-              </div>
-              <p class="hint" data-i18n="daily.explain"></p>
+              </details>
             </div>
-            <p id="daily-status" class="daily-status" aria-live="polite"></p>
-            <div class="daily-actions">
-              <button id="daily-now" class="btn btn-secondary btn-sm" type="button" data-i18n="daily.runNow"></button>
-              <button id="history-btn" class="btn btn-link btn-sm" type="button" data-i18n="hist.title"></button>
-            </div>
-          </div>
-        </aside>
 
-        <div class="main-col">
-          <div class="stats">
-            <div class="stat"><span class="stat-label" data-i18n="stat.kept"></span><span id="stat-kept" class="stat-value">0</span></div>
-            <div class="stat"><span class="stat-label" data-i18n="stat.scanned"></span><span id="stat-scanned" class="stat-value">0</span></div>
-            <div class="stat"><span class="stat-label" data-i18n="stat.channels"></span><span id="stat-channels" class="stat-value">0</span></div>
-            <div class="stat"><span class="stat-label" data-i18n="stat.live"></span><span id="stat-live" class="stat-value">0</span></div>
-          </div>
+            <div class="rep-actions">
+              <button id="rep-run" class="btn btn-primary btn-lg" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3Z" /></svg><span data-i18n="rep.run"></span></button>
+              <button id="ai-cancel" class="btn btn-ghost btn-lg" type="button" data-i18n="ai.cancel" hidden></button>
+            </div>
 
-          <div id="run-panel" class="card run-panel" hidden>
-            <div class="run-head">
-              <span id="phase" class="phase"></span>
-              <span id="phase-detail" class="muted small"></span>
-            </div>
-            <ul id="progress-list" class="progress-list"></ul>
-          </div>
-
-          <!-- AI summary -->
-          <section id="ai-card" class="card ai-card" hidden>
-            <div class="ai-head">
-              <h2>
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3Z" /></svg>
-                <span data-i18n="ai.title"></span>
-              </h2>
-              <span class="ai-head-info">
-                <button id="ai-provider" class="btn btn-link btn-sm" type="button"></button>
-                <span id="ai-estimate" class="muted small"></span>
-                <button id="ai-history-btn" class="btn btn-link btn-sm" type="button" data-i18n="ai.history"></button>
-              </span>
-            </div>
-            <div class="ai-controls">
-              <div class="segmented segmented-sm ai-scope" role="radiogroup" data-i18n-aria="ai.scopeAria">
-                <button type="button" data-scope="selected" role="radio"></button>
-                <button type="button" data-scope="all" role="radio"></button>
-              </div>
-              <label class="mini-field">
-                <span data-i18n="ai.lang"></span>
-                <select id="ai-lang">
-                  <option value="he" data-i18n="ai.langHe"></option>
-                  <option value="en" data-i18n="ai.langEn"></option>
-                  <option value="auto" data-i18n="ai.langAuto"></option>
-                </select>
-              </label>
-              <label class="mini-field">
-                <span data-i18n="ai.length"></span>
-                <select id="ai-length">
-                  <option value="short" data-i18n="ai.short"></option>
-                  <option value="medium" data-i18n="ai.medium"></option>
-                  <option value="detailed" data-i18n="ai.detailed"></option>
-                </select>
-              </label>
-              <label class="mini-field">
-                <span data-i18n="ai.style"></span>
-                <select id="ai-style">
-                  <option value="topics" data-i18n="ai.styleTopics"></option>
-                  <option value="headlines" data-i18n="ai.styleHeadlines"></option>
-                  <option value="timeline" data-i18n="ai.styleTimeline"></option>
-                </select>
-              </label>
-              <input id="ai-focus" class="ai-focus" data-i18n-ph="ai.focusPh" autocomplete="off" dir="auto" maxlength="300" />
-              <button id="ai-run" class="btn btn-primary" type="button">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3Z" /></svg>
-                <span data-i18n="ai.generate"></span>
-              </button>
-              <button id="ai-cancel" class="btn btn-ghost" type="button" data-i18n="ai.cancel" hidden></button>
-            </div>
             <div id="ai-output" class="ai-output" hidden>
               <div id="ai-status" class="ai-status" hidden>
                 <span class="ai-spin" aria-hidden="true"></span>
@@ -382,6 +367,7 @@
                 <span id="ai-meta" class="muted small"></span>
                 <div class="ai-actions">
                   <button id="ai-copy" class="btn btn-ghost btn-sm" type="button" data-i18n="ai.copy"></button>
+                  <button id="rep-excel" class="btn btn-ghost btn-sm" type="button" data-i18n="res.export"></button>
                   <button id="ai-send" class="btn btn-secondary btn-sm" type="button" data-i18n="ai.send"></button>
                   <button id="ai-close" class="btn btn-link btn-sm" type="button" data-i18n="ai.close"></button>
                 </div>
@@ -389,8 +375,30 @@
             </div>
           </section>
 
-          <div class="card results">
-            <div class="results-toolbar">
+          <!-- The collected messages: folded away unless wanted -->
+          <section id="messages" class="messages" hidden>
+            <button id="msgs-toggle" class="msgs-toggle" type="button" aria-expanded="false" aria-controls="msgs-body">
+              <span id="msgs-label"></span>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+            </button>
+            <div id="msgs-body" class="msgs-body" hidden>
+              <div class="stats">
+                <div class="stat"><span class="stat-label" data-i18n="stat.kept"></span><span id="stat-kept" class="stat-value">0</span></div>
+                <div class="stat"><span class="stat-label" data-i18n="stat.scanned"></span><span id="stat-scanned" class="stat-value">0</span></div>
+                <div class="stat"><span class="stat-label" data-i18n="stat.channels"></span><span id="stat-channels" class="stat-value">0</span></div>
+                <div class="stat"><span class="stat-label" data-i18n="stat.live"></span><span id="stat-live" class="stat-value">0</span></div>
+              </div>
+
+              <div id="run-panel" class="card run-panel" hidden>
+                <div class="run-head">
+                  <span id="phase" class="phase"></span>
+                  <span id="phase-detail" class="muted small"></span>
+                </div>
+                <ul id="progress-list" class="progress-list"></ul>
+              </div>
+
+              <div class="card results">
+                <div class="results-toolbar">
               <div class="search">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
                 <input id="search" type="search" data-i18n-ph="res.search" data-i18n-aria="res.search" dir="auto" />
@@ -421,6 +429,7 @@
                 <span id="sel-count" class="sel-count"></span>
                 <button id="sel-all" class="btn btn-link btn-sm" type="button" data-i18n="res.selectAll"></button>
                 <button id="sel-clear" class="btn btn-link btn-sm" type="button" data-i18n="res.clearSel"></button>
+                <button id="sel-summarize" class="btn btn-secondary btn-sm" type="button"></button>
               </div>
             </div>
             <ol id="results-list" class="results-list"></ol>
@@ -430,7 +439,9 @@
               <p class="muted" data-i18n-html="res.emptyText"></p>
             </div>
             <button id="more-btn" class="btn btn-ghost btn-block" type="button" hidden></button>
-          </div>
+              </div>
+            </div>
+          </section>
         </div>
       </section>
     </main>
