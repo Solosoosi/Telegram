@@ -1,16 +1,18 @@
 import "./style.css";
 import {
-  AICancelled, buildPrompt, costUSD, estimateTokens, GEMINI_DEFAULT_MODEL, listGeminiModels, MAX_POST_CHARS, pickGeminiModel, summarize,
+  AICancelled, buildPrompt, costUSD, estimateTokens, GEMINI_DEFAULT_MODEL, listGeminiModels, MAX_POST_CHARS, pickGeminiModel,
+  providerLabel, summarize,
 } from "./ai.js";
 import { Collector, humanError } from "./collector.js";
-import { KeywordMatcher, normalizeText, parseChannelRef } from "./core.js";
-import { isDue, nextReportAt, reportWindow } from "./daily.js";
+import { collapseRepeats, KeywordMatcher, normalizeText, parseChannelRef, repeatKey } from "./core.js";
+import { ALL_DAYS, isDue, MAX_TIMES, nextReportAt, normTime, reportWindow, scheduleOf } from "./daily.js";
 import { DemoService } from "./demo.js";
 import { digestLines, localDigest, toPlain, toTelegramParts } from "./digest.js";
 import { downloadWorkbook, reportFileName, timeZoneLabel } from "./excel.js";
 import { applyStatic, getLang, locale, setLang, t } from "./i18n.js";
 import {
-  credentialsFileText, dailyStore, normalizePhone, parseCredentialsFile, settingsStore, tabLogin, validateCredentials, vault,
+  credentialsFileText, dailyStore, HISTORY_MAX, historyStore, normalizePhone, parseCredentialsFile, settingsStore, tabLogin,
+  validateCredentials, vault,
 } from "./storage.js";
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -25,6 +27,10 @@ const SAFE_URL = /^https?:\/\//i;
 const PAGE = 100;
 const DAILY_TICK_MS = 30_000;
 const DAILY_RETRY_MS = 15 * 60_000;
+const SENT_AFTER_MS = 4_000; // "sending" becomes "reading and thinking" after this
+const SLOW_MS = 45_000; // "taking longer than usual" after this long without an answer
+const TIME_FILTERS = { "1h": 3600e3, "6h": 6 * 3600e3, "24h": 24 * 3600e3 };
+const NOTIFY_EVERY_MS = 5_000; // new live messages are announced together
 
 const state = {
   service: null,
@@ -48,8 +54,12 @@ const state = {
   aiAbort: null,
   summary: null, // {text, source:'manual'|'daily', notice, meta}
   dailyRunning: false,
+  dailyProgress: null, // {step:'collect'|'ai'|'send', startedAt, n?, ai?} while a report is made
+  dailyAbort: null,
   dailyMem: {}, // demo mode keeps the daily-report state in memory
   dailyTimer: null,
+  history: [], // previous summaries and reports (demo: memory only)
+  pickerMode: "channels", // or "target": choosing where summaries are sent
 };
 
 // ================================================================ helpers
@@ -71,6 +81,15 @@ function refreshFormats() {
 const fmtDate = (d) => dateFmt.format(d);
 const fmtNum = (n) => numFmt.format(n);
 const fmtRange = (a, b) => t("range", { a: fmtDate(a), b: fmtDate(b) });
+/** 83000 -> "1:23" */
+const fmtClock = (ms) => {
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+};
+/** Change text only when it differs (keeps screen readers and selection calm during live updates). */
+const setText = (node, text) => {
+  if (node.textContent !== text) node.textContent = text;
+};
 
 function hue(str) {
   let h = 0;
@@ -147,6 +166,7 @@ function applyLanguage() {
   renderAll();
   renderSummary();
   renderPicker();
+  renderHistory();
   setRunning(state.running);
 }
 
@@ -348,9 +368,10 @@ function startDemo() {
     channels: ["@marketpulse_demo", "@techbriefing_demo", "-1001003"],
     labels: { "-1001003": "Team Updates (private)" },
     keywords: ["bitcoin", "security", "outage"],
+    excludes: [],
     mode: "both",
   };
-  state.settings.daily = { ...state.settings.daily, enabled: false };
+  state.settings.daily = { ...state.settings.daily, enabled: false, target: "", targetTitle: "" };
   enterApp(new DemoService({ liveEveryMs: 4000 }), true);
 }
 
@@ -364,6 +385,7 @@ async function enterApp(svc, demo) {
   state.service = svc;
   state.demo = demo;
   state.keys = demo ? { anthropic: "", gemini: "" } : { anthropic: state.login?.aiKey || "", gemini: state.login?.geminiKey || "" };
+  state.history = demo ? [] : historyStore.load();
   try {
     meName = (await svc.me()).name;
   } catch {
@@ -390,6 +412,7 @@ async function logout() {
   if (!state.demo && !confirm(t("logout.confirm"))) return;
   state.collector?.stop();
   state.aiAbort?.abort();
+  state.dailyAbort?.abort();
   clearInterval(state.dailyTimer);
   const svc = state.service;
   state.service = null;
@@ -401,6 +424,8 @@ async function logout() {
   if (!state.demo) {
     vault.clear();
     tabLogin.clear();
+    historyStore.clear(); // saved summaries contain message text
+    dailyStore.clear();
   }
   location.hash = "";
   location.reload();
@@ -448,6 +473,15 @@ function renderSetup() {
       }, "chip-kw"),
     ),
   );
+  $("#exclude-chips").replaceChildren(
+    ...s.excludes.map((w) =>
+      chip(w, null, () => {
+        s.excludes = s.excludes.filter((x) => x !== w);
+        saveSettings();
+        renderSetup();
+      }, "chip-ex"),
+    ),
+  );
   let hint = s.keywords.length ? t(s.options.match === "all" ? "setup.hintAll" : "setup.hintAny") : t("setup.hintNone");
   if (s.options.wholeWord && s.keywords.some((k) => /[א-ת]/.test(k))) hint += " " + t("setup.hintHebrew");
   $("#keyword-hint").textContent = hint;
@@ -456,6 +490,9 @@ function renderSetup() {
   $("#opt-case").checked = s.options.caseSensitive;
   $("#opt-word").checked = s.options.wholeWord;
   $("#opt-links").checked = s.options.searchInLinks;
+  $("#opt-fwd").checked = !!s.options.skipForwarded;
+  $("#notify-live-row").hidden = s.mode === "history" || !canNotify();
+  $("#notify-live").checked = !!s.notify?.live && notifyAllowed();
   $("#tz-label").textContent = timeZoneLabel();
   updateModeHint();
 }
@@ -526,17 +563,19 @@ function initSetup() {
     const input = $("#channel-input");
     if (input.value.trim() && addChannels(input.value)) input.value = "";
   });
-  $("#keyword-add").addEventListener("submit", (e) => {
-    e.preventDefault();
-    const input = $("#keyword-input");
-    const s = state.settings;
-    for (const kw of input.value.split(/[,\n]+/).map((k) => k.trim()).filter(Boolean)) {
-      if (!s.keywords.includes(kw)) s.keywords.push(kw);
-    }
-    input.value = "";
-    saveSettings();
-    renderSetup();
-  });
+  for (const [form, key] of [["keyword", "keywords"], ["exclude", "excludes"]]) {
+    $(`#${form}-add`).addEventListener("submit", (e) => {
+      e.preventDefault();
+      const input = $(`#${form}-input`);
+      const list = state.settings[key];
+      for (const w of input.value.split(/[,\n]+/).map((k) => k.trim()).filter(Boolean)) {
+        if (!list.includes(w)) list.push(w);
+      }
+      input.value = "";
+      saveSettings();
+      renderSetup();
+    });
+  }
   for (const b of $$("[data-match]")) {
     b.addEventListener("click", () => {
       state.settings.options.match = b.dataset.match;
@@ -551,7 +590,7 @@ function initSetup() {
       renderSetup();
     });
   }
-  const opt = { "#opt-case": "caseSensitive", "#opt-word": "wholeWord", "#opt-links": "searchInLinks" };
+  const opt = { "#opt-case": "caseSensitive", "#opt-word": "wholeWord", "#opt-links": "searchInLinks", "#opt-fwd": "skipForwarded" };
   for (const [sel, key] of Object.entries(opt)) {
     $(sel).addEventListener("change", (e) => {
       state.settings.options[key] = e.target.checked;
@@ -562,6 +601,12 @@ function initSetup() {
   for (const group of $$(".presets")) {
     for (const b of $$("button", group)) b.addEventListener("click", () => applyPreset(group.dataset.target, b.dataset.preset));
   }
+  $("#notify-live").addEventListener("change", async (e) => {
+    const on = e.target.checked && (await allowNotifications());
+    e.target.checked = on;
+    state.settings.notify = { ...state.settings.notify, live: on };
+    saveSettings();
+  });
   $("#start").addEventListener("input", updateModeHint);
   $("#end").addEventListener("input", updateModeHint);
   $("#run-btn").addEventListener("click", startRun);
@@ -571,7 +616,7 @@ function initSetup() {
     setRunning(true);
   });
   $("#logout-btn").addEventListener("click", logout);
-  $("#browse-btn").addEventListener("click", openPicker);
+  $("#browse-btn").addEventListener("click", () => openPicker("channels"));
 }
 
 function setRunning(running) {
@@ -611,7 +656,7 @@ async function startRun() {
   state.exported = 0;
   state.visible = PAGE;
   if (state.summary?.source === "manual") state.summary = null;
-  state.run = { start, end, mode: s.mode, keywords: [...s.keywords], options: { ...s.options }, failed: [] };
+  state.run = { start, end, mode: s.mode, keywords: [...s.keywords], excludes: [...s.excludes], options: { ...s.options }, failed: [] };
   state.run.highlighter = new KeywordMatcher(state.run.keywords, state.run.options).highlighter;
   $("#run-panel").hidden = false;
   setRunning(true);
@@ -630,14 +675,20 @@ async function startRun() {
     },
     onRecord: (rec) => {
       state.records.push(rec);
-      if (rec.collectedVia === "Live") state.newKeys.add(rec.key);
+      if (rec.collectedVia === "Live") {
+        state.newKeys.add(rec.key);
+        queueLiveNotice(rec);
+      }
       scheduleRender();
     },
     onLog: (level, msg) => toast(msg, level === "warn" ? "warn" : "info"),
   });
   state.collector = collector;
   try {
-    await collector.run({ channels: [...s.channels], keywords: s.keywords, options: s.options, start, end, mode: s.mode, pollSeconds: s.pollSeconds });
+    await collector.run({
+      channels: [...s.channels], keywords: s.keywords, excludes: s.excludes, options: s.options, start, end, mode: s.mode,
+      pollSeconds: s.pollSeconds,
+    });
     toast(t("run.finished", { n: fmtNum(state.records.length) }));
   } catch (err) {
     state.run.phase = "stopped";
@@ -672,7 +723,7 @@ function renderAll() {
   renderFilterOptions();
   renderResults();
   renderAIControls();
-  $("#export-btn").disabled = !state.records.length;
+  renderViewControls();
 }
 
 function renderStats() {
@@ -767,7 +818,7 @@ function externalLink(href, text, cls = "") {
   return a;
 }
 
-function messageEl(rec, regex) {
+function messageEl(rec, regex, repeats) {
   const li = el("li", "msg");
   if (state.newKeys.has(rec.key)) li.classList.add("is-new");
   if (state.selected.has(rec.key)) li.classList.add("is-selected");
@@ -795,6 +846,16 @@ function messageEl(rec, regex) {
   if (rec.forwardedFrom) head.append(el("span", "msg-meta", t("res.forwarded", { name: rec.forwardedFrom })));
   if (rec.collectedVia === "Live") head.append(el("span", "tag tag-live", t("res.live")));
   for (const kw of rec.matchedKeywords) head.append(el("span", "tag tag-kw", kw));
+  const copies = repeats?.get(rec);
+  if (copies?.length) {
+    // "Hide repeats": the same text posted again (in this channel or others) is folded into its first post.
+    const others = [...new Set(copies.filter((c) => c.channelId !== rec.channelId).map((c) => c.channelTitle))];
+    const tag = el("span", "tag tag-rep",
+      others.length ? t("res.alsoIn", { list: others.join(", ") }) : t("res.postedTimes", { n: fmtNum(copies.length + 1) }));
+    tag.dir = "auto";
+    tag.title = copies.map((c) => `${c.channelTitle} · ${fmtDate(c.postedAt)}`).join("\n");
+    head.append(tag);
+  }
 
   const text = el("p", "msg-text clamped");
   text.dir = "auto";
@@ -830,33 +891,111 @@ function messageEl(rec, regex) {
   return li;
 }
 
-function filteredRecords() {
+// ---- what's on screen: search, channel, time, repeats and sort order
+const repeatKeys = new WeakMap();
+function repeatKeyOf(rec) {
+  let k = repeatKeys.get(rec);
+  if (k === undefined) repeatKeys.set(rec, (k = repeatKey(rec.text)));
+  return k;
+}
+
+let viewMemo = null;
+/** {list, repeats, hidden}: the messages on screen in the chosen order (memoized per render). */
+function view() {
+  const v = state.settings.view;
   const q = normalizeText($("#search").value.trim());
   const ch = $("#channel-filter").value;
+  const key = [state.records.length, q, ch, v.time, v.sort, v.hideRepeats, Math.floor(Date.now() / 30000)].join("\u0000");
+  if (viewMemo?.records === state.records && viewMemo.key === key) return viewMemo.value;
   let list = state.records;
   if (ch) list = list.filter((r) => r.channelId === ch);
+  if (TIME_FILTERS[v.time]) {
+    const since = Date.now() - TIME_FILTERS[v.time];
+    list = list.filter((r) => r.postedAt.getTime() >= since);
+  }
   if (q) {
     list = list.filter((r) =>
       normalizeText(r.text).includes(q) || normalizeText(r.channelTitle).includes(q) ||
       normalizeText(r.sender).includes(q) || r.links.some((l) => l.toLowerCase().includes(q)));
   }
-  return [...list].sort((a, b) => b.postedAt - a.postedAt || b.messageId - a.messageId);
+  let repeats = null;
+  let hidden = 0;
+  if (v.hideRepeats) {
+    const folded = collapseRepeats(list, repeatKeyOf);
+    hidden = list.length - folded.kept.length;
+    list = folded.kept;
+    repeats = folded.repeats;
+  }
+  const dir = v.sort === "old" ? -1 : 1;
+  list = [...list].sort((a, b) => dir * (b.postedAt - a.postedAt || b.messageId - a.messageId));
+  const value = { list, repeats, hidden };
+  viewMemo = { records: state.records, key, value };
+  return value;
 }
+const filteredRecords = () => view().list;
+const hasFilters = () => !!($("#search").value.trim() || $("#channel-filter").value || TIME_FILTERS[state.settings.view.time]);
 
 function renderResults() {
-  const list = filteredRecords();
+  const { list, repeats, hidden } = view();
   const regex = state.run?.highlighter || null;
   const shown = list.slice(0, state.visible);
-  $("#results-list").replaceChildren(...shown.map((r) => messageEl(r, regex)));
+  $("#results-list").replaceChildren(...shown.map((r) => messageEl(r, regex, repeats)));
   state.newKeys.clear();
   $("#empty-state").hidden = state.records.length > 0;
   $("#more-btn").hidden = list.length <= shown.length;
   $("#more-btn").textContent = t("res.more", { n: fmtNum(list.length - shown.length) });
   const total = state.records.length;
-  $("#results-meta").textContent = !total ? "" :
-    list.length === total ? t("res.showing", { shown: fmtNum(shown.length), total: fmtNum(total) }) :
-    t("res.matching", { n: fmtNum(list.length), total: fmtNum(total) });
+  const meta = [];
+  if (total) {
+    meta.push(hasFilters()
+      ? t("res.matching", { n: fmtNum(list.length), total: fmtNum(total) })
+      : t("res.showing", { shown: fmtNum(shown.length), total: fmtNum(list.length) }));
+  }
+  if (hidden) meta.push(t("res.repeatsHidden", { n: fmtNum(hidden) }));
+  $("#results-meta").textContent = meta.join(" · ");
   renderSelectionBar();
+}
+
+/** Toolbar controls that are kept in the settings (time filter, order, repeats, export choice). */
+function renderViewControls() {
+  const v = state.settings.view;
+  $("#time-filter").value = v.time;
+  $("#sort-order").value = v.sort;
+  $("#hide-repeats").checked = v.hideRepeats;
+  renderExportScope();
+}
+
+const EXPORT_SCOPES = ["all", "shown", "selected"];
+/** The export choice in effect ("selected" falls back to "all" while nothing is selected). */
+function exportScope() {
+  const s = state.settings.view.exportScope;
+  return !EXPORT_SCOPES.includes(s) || (s === "selected" && !state.selected.size) ? "all" : s;
+}
+
+function renderExportScope() {
+  const sel = $("#export-scope");
+  if (sel.options.length !== EXPORT_SCOPES.length) {
+    sel.replaceChildren(...EXPORT_SCOPES.map((k) => Object.assign(el("option"), { value: k })));
+  }
+  const counts = { all: state.records.length, shown: filteredRecords().length, selected: state.selected.size };
+  const label = { all: "export.scopeAll", shown: "export.scopeShown", selected: "export.scopeSelected" };
+  // Update the options in place: replacing them would close the list while it is open.
+  for (const o of sel.options) {
+    setText(o, t(label[o.value], { n: fmtNum(counts[o.value]) }));
+    o.disabled = o.value === "selected" && !counts.selected;
+  }
+  sel.value = exportScope();
+  sel.disabled = !state.records.length;
+  $("#export-btn").disabled = !state.records.length;
+}
+
+function setView(patch) {
+  state.settings.view = { ...state.settings.view, ...patch };
+  saveSettings();
+  state.visible = PAGE;
+  renderResults();
+  renderAIControls();
+  renderViewControls();
 }
 
 function renderSelectionBar() {
@@ -871,22 +1010,22 @@ function onSelectionChanged() {
   if (!state.selected.size) state.aiScope = "all";
   renderSelectionBar();
   renderAIControls();
+  renderExportScope();
 }
 
 function initResults() {
   let timer;
   $("#search").addEventListener("input", () => {
     clearTimeout(timer);
-    timer = setTimeout(() => {
-      state.visible = PAGE;
-      renderResults();
-      renderAIControls();
-    }, 150);
+    timer = setTimeout(() => setView({}), 150);
   });
-  $("#channel-filter").addEventListener("change", () => {
-    state.visible = PAGE;
-    renderResults();
-    renderAIControls();
+  $("#channel-filter").addEventListener("change", () => setView({}));
+  $("#time-filter").addEventListener("change", (e) => setView({ time: e.target.value }));
+  $("#sort-order").addEventListener("change", (e) => setView({ sort: e.target.value }));
+  $("#hide-repeats").addEventListener("change", (e) => setView({ hideRepeats: e.target.checked }));
+  $("#export-scope").addEventListener("change", (e) => {
+    state.settings.view = { ...state.settings.view, exportScope: e.target.value };
+    saveSettings();
   });
   $("#more-btn").addEventListener("click", () => {
     state.visible += PAGE;
@@ -921,29 +1060,53 @@ function buildMeta(run, chans, failed) {
     [t("meta.channels"), chans.map((c) => `${c.title} - ${c.source}`).join("\n")],
     [t("meta.notFound"), failed.join("\n") || "-"],
     [t("meta.keywords"), run.keywords.join(", ") || t("meta.noKeywords")],
+    [t("meta.exclude"), (run.excludes || []).join(", ") || "-"],
     [t("meta.match"), t("meta.matchText", {
       match: t(o.match === "all" ? "setup.all" : "setup.any"),
       cs: yn(o.caseSensitive), ww: yn(o.wholeWord), links: yn(o.searchInLinks),
     })],
+    [t("meta.forwarded"), t(o.skipForwarded ? "meta.fwdSkipped" : "meta.fwdIncluded")],
   ];
+}
+
+/** The filters on screen, in words (for the Excel summary sheet). */
+function describeFilters() {
+  const v = state.settings.view;
+  const parts = [];
+  const q = $("#search").value.trim();
+  if (q) parts.push(t("meta.fSearch", { q }));
+  const ch = $("#channel-filter").value;
+  if (ch) parts.push(t("meta.fChannel", { name: state.channels.get(ch)?.title || ch }));
+  if (TIME_FILTERS[v.time]) parts.push(t(`res.time${v.time}`));
+  if (v.hideRepeats) parts.push(t("res.hideRepeats"));
+  return parts.join(", ") || t("meta.noFilter");
 }
 
 async function exportExcel() {
   const run = state.run;
   if (!run || !state.records.length) return;
+  const scope = exportScope();
+  const records =
+    scope === "selected" ? state.records.filter((r) => state.selected.has(r.key)) : scope === "shown" ? filteredRecords() : state.records;
+  if (!records.length) return toast(t("export.empty"), "warn");
   const btn = $("#export-btn");
   btn.disabled = true;
   try {
-    const chans = [...state.channels.values()].filter((c) => !c.failed);
+    let chans = [...state.channels.values()].filter((c) => !c.failed);
     const failed = [...state.channels.values()].filter((c) => c.failed).map((c) => c.ref);
     const meta = buildMeta(run, chans, failed);
+    meta.push([t("meta.exported"), scope === "all" ? t("meta.exportedAll")
+      : scope === "selected" ? t("meta.exportedSelected") : t("meta.exportedShown", { filters: describeFilters() })]);
     if (state.running) meta.push([t("meta.note"), t("meta.running")]);
-    const count = state.records.length;
-    const summary = state.summary?.source === "manual" ? state.summary.text : "";
-    await downloadWorkbook(state.records, meta, chans.map((c) => ({ title: c.title, source: c.source })),
+    if (scope !== "all") {
+      const used = new Set(records.map((r) => r.channelId));
+      chans = chans.filter((c) => used.has(c.peerId)); // no empty channel sheets
+    }
+    const summary = state.summary?.source === "manual" && !state.summary.error ? state.summary.text : "";
+    await downloadWorkbook(records, meta, chans.map((c) => ({ title: c.title, source: c.source })),
       reportFileName(run.start, run.end), { summary });
-    state.exported = count;
-    toast(t("export.done", { n: fmtNum(count) }));
+    if (scope === "all") state.exported = records.length;
+    toast(t("export.done", { n: fmtNum(records.length) }));
   } catch (err) {
     toast(t("export.failed", { error: err.message || err }), "error");
   } finally {
@@ -973,9 +1136,10 @@ function renderAIControls() {
   allBtn.setAttribute("aria-checked", String(state.aiScope === "all"));
   $("#ai-lang").value = state.settings.ai.lang;
   $("#ai-length").value = state.settings.ai.length;
+  $("#ai-style").value = state.settings.ai.style;
   $("#ai-run").hidden = state.aiBusy;
   $("#ai-cancel").hidden = !state.aiBusy;
-  for (const e of [$("#ai-lang"), $("#ai-length"), $("#ai-focus")]) e.disabled = state.aiBusy;
+  for (const e of [$("#ai-lang"), $("#ai-length"), $("#ai-style"), $("#ai-focus")]) e.disabled = state.aiBusy;
 
   // Cost estimate (cheap: character counts only).
   const recs = scopeRecords();
@@ -1004,7 +1168,7 @@ function renderAIControls() {
 }
 
 // ---- providers & keys
-const providerName = (p) => (p === "gemini" ? "Gemini" : "Claude");
+const providerName = providerLabel;
 /** The chosen provider; before any choice, whichever has a key (Gemini when none). */
 function activeProvider() {
   const chosen = state.settings.ai.provider;
@@ -1015,7 +1179,9 @@ const activeKey = () => state.keys[activeProvider()] || "";
 const geminiModel = () => state.settings.ai.geminiModel || state.settings.ai.geminiResolved || GEMINI_DEFAULT_MODEL;
 function summarizeWith(prompt, extra = {}) {
   const provider = activeProvider();
-  return summarize({ provider, apiKey: activeKey(), model: provider === "gemini" ? geminiModel() : undefined, prompt, ...extra });
+  return summarize({
+    provider, apiKey: activeKey(), model: provider === "gemini" ? geminiModel() : undefined, speed: state.settings.ai.speed, prompt, ...extra,
+  });
 }
 function resultMeta(res) {
   const p = { model: res.model, inTok: fmtNum(res.inTokens), outTok: fmtNum(res.outTokens) };
@@ -1047,26 +1213,79 @@ function renderDigestInto(node, text) {
   node.replaceChildren(...blocks);
 }
 
+// ---- progress while waiting for an answer
+let ticker = 0;
+/** Refresh the clocks and countdowns twice a second while the AI or a daily report is working. */
+function startTicker() {
+  if (!ticker) ticker = setInterval(onTick, 500);
+}
+function onTick() {
+  if (!state.aiBusy && !state.dailyRunning) {
+    clearInterval(ticker);
+    ticker = 0;
+  }
+  renderAIStatus();
+  renderDailyStatus();
+}
+
+/**
+ * What the AI is doing now, in words.
+ * @param p {provider, n, phase:'sending'|'waiting'|'thinking'|'retry', writing, attempt, of, until, reason}
+ */
+function aiPhaseText(p) {
+  const service = providerLabel(p.provider);
+  if (p.phase === "retry") {
+    const key = { rate: "ai.retryRate", network: "ai.retryNetwork" }[p.reason] || "ai.retryBusy";
+    const s = Math.max(0, Math.ceil((p.until - Date.now()) / 1000));
+    return t(key, { service, s: fmtNum(s), attempt: fmtNum(p.attempt), of: fmtNum(p.of) });
+  }
+  if (p.writing) return t("ai.phaseWriting", { service });
+  // A request is sent within a moment; after that the service is working on it, even if it hasn't answered yet.
+  const sent = p.phase !== "sending" || Date.now() - (p.phaseAt || 0) > SENT_AFTER_MS;
+  return sent ? t("ai.phaseThinking", { service }) : t("ai.phaseSending", { n: fmtNum(p.n), service });
+}
+
+function renderAIStatus() {
+  const p = state.summary?.busy ? state.summary.progress : null;
+  $("#ai-status").hidden = !p;
+  const slow = !!p && !p.writing && p.phase !== "retry" && Date.now() - p.startedAt > SLOW_MS;
+  $("#ai-slow").hidden = !slow;
+  if (!p) return;
+  const text = aiPhaseText(p);
+  setText($("#ai-phase"), text);
+  setText($("#ai-clock"), fmtClock(Date.now() - p.startedAt));
+  if (slow) setText($("#ai-slow"), t("ai.slow"));
+  // Screen readers hear each new step once (not every tick of a countdown).
+  const step = `${p.phase}:${p.attempt}:${p.writing}:${slow}`;
+  if (p.announced !== step) {
+    p.announced = step;
+    $("#ai-live").textContent = slow ? `${text} ${t("ai.slow")}` : text;
+  }
+}
+
 function renderSummary() {
   const s = state.summary;
   const out = $("#ai-output");
   renderAIControls();
+  renderAIStatus();
   if (!s) {
     out.hidden = true;
     return;
   }
   out.hidden = false;
   out.classList.toggle("is-busy", !!s.busy);
-  if (s.busy && !s.text) $("#ai-text").replaceChildren(el("div", "ai-wait", t("ai.generating")));
-  else renderDigestInto($("#ai-text"), s.text);
+  const textBox = $("#ai-text");
+  if (s.text) renderDigestInto(textBox, s.text);
+  else textBox.replaceChildren();
+  textBox.setAttribute("aria-busy", String(!!s.busy));
   const notice = typeof s.notice === "function" ? s.notice() : s.notice;
   $("#ai-notice").textContent = notice || "";
   $("#ai-notice").hidden = !notice;
   $("#ai-notice").classList.toggle("is-error", !!s.error);
   $("#ai-meta").textContent = typeof s.meta === "function" ? s.meta() : s.meta || "";
-  const done = !s.busy && !!s.text && !s.error;
-  $("#ai-copy").hidden = !done;
-  $("#ai-send").hidden = !done;
+  $("#ai-copy").hidden = !!s.busy || !s.text;
+  $("#ai-send").hidden = !!s.busy || !s.text || !!s.error;
+  $("#ai-send").textContent = sendLabel();
   $("#ai-close").hidden = !!s.busy;
 }
 
@@ -1075,16 +1294,29 @@ function showSummary(s) {
   renderSummary();
 }
 
+/** Earliest and latest post time (without spreading a huge array into Math.min). */
+function periodOf(recs) {
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const r of recs) {
+    const x = r.postedAt.getTime();
+    if (x < lo) lo = x;
+    if (x > hi) hi = x;
+  }
+  return fmtRange(new Date(lo), new Date(hi));
+}
+
 async function runSummary() {
   if (state.aiBusy) return;
   const recs = scopeRecords();
   if (!recs.length) return toast(t("ai.nothing"), "warn");
   const s = state.settings;
-  s.ai = { ...s.ai, lang: $("#ai-lang").value, length: $("#ai-length").value };
+  s.ai = { ...s.ai, lang: $("#ai-lang").value, length: $("#ai-length").value, style: $("#ai-style").value };
   saveSettings();
-  const times = recs.map((r) => r.postedAt.getTime());
-  const period = fmtRange(new Date(Math.min(...times)), new Date(Math.max(...times)));
-  const opts = { lang: s.ai.lang, length: s.ai.length, focus: $("#ai-focus").value, period, keywords: state.run?.keywords || [] };
+  const period = periodOf(recs);
+  const opts = {
+    lang: s.ai.lang, length: s.ai.length, style: s.ai.style, focus: $("#ai-focus").value, period, keywords: state.run?.keywords || [],
+  };
 
   if (!activeKey()) {
     if (!state.demo) {
@@ -1103,22 +1335,39 @@ async function runSummary() {
   state.aiBusy = true;
   const notes = [];
   if (prompt.used < prompt.total) notes.push(t("ai.truncated", { used: fmtNum(prompt.used), total: fmtNum(prompt.total) }));
-  showSummary({ text: "", source: "manual", busy: true, notice: notes.join(" ") });
+  const progress = {
+    provider: activeProvider(), n: prompt.used, phase: "sending", attempt: 1, of: 1, writing: false, startedAt: Date.now(), phaseAt: Date.now(),
+  };
+  const cur = { text: "", source: "manual", busy: true, progress, notice: notes.join(" ") };
+  showSummary(cur);
+  startTicker();
   let raf = 0;
   try {
     const res = await summarizeWith(prompt, {
       signal: abort.signal,
+      onStatus: (st) => {
+        Object.assign(progress, st, { phaseAt: Date.now() });
+        if (state.summary === cur) renderAIStatus();
+      },
       onText: (snapshot) => {
-        state.summary.text = snapshot;
-        if (!raf) raf = requestAnimationFrame(() => ((raf = 0), renderSummary()));
+        progress.writing = !!snapshot; // "" = starting over after an automatic retry
+        cur.text = snapshot;
+        if (!raf && state.summary === cur) raf = requestAnimationFrame(() => ((raf = 0), state.summary === cur && renderSummary()));
       },
     });
+    const took = fmtClock(Date.now() - progress.startedAt);
     if (res.cutShort) notes.push(t("ai.cutShort"));
-    const meta = () => resultMeta(res);
-    showSummary({ text: res.text, source: "manual", notice: notes.join(" "), meta });
+    showSummary({ text: res.text, source: "manual", notice: notes.join(" "), meta: () => `${resultMeta(res)} · ${t("ai.took", { time: took })}` });
+    addHistory({ source: "manual", text: res.text, count: prompt.used, period });
   } catch (err) {
-    if (err instanceof AICancelled) showSummary(state.summary?.text ? { ...state.summary, busy: false } : null);
-    else showSummary({ text: "", source: "manual", error: true, notice: err.message || String(err) });
+    const partial = cur.text;
+    if (err instanceof AICancelled) {
+      if (state.summary === cur) showSummary(partial ? { ...cur, busy: false } : null);
+    } else {
+      // Keep whatever arrived before the error.
+      showSummary({ text: partial, source: "manual", error: true,
+        notice: [err.message || String(err), partial ? t("ai.partial") : ""].filter(Boolean).join(" ") });
+    }
   } finally {
     cancelAnimationFrame(raf);
     state.aiBusy = false;
@@ -1127,16 +1376,32 @@ async function runSummary() {
   }
 }
 
+// ---- sending to Telegram (Saved Messages, or the chat chosen under "Daily report")
+const targetName = () => {
+  const d = state.settings.daily;
+  return d.target ? d.targetTitle || d.target : "";
+};
+const sendLabel = () => (targetName() ? t("ai.sendTo", { name: targetName() }) : t("ai.send"));
+
+function sendError(err) {
+  const msg = err?.errorMessage || err?.message || String(err);
+  if (/CHAT_WRITE_FORBIDDEN|CHAT_ADMIN_REQUIRED|CHAT_SEND_\w*FORBIDDEN|CHAT_RESTRICTED|USER_BANNED_IN_CHANNEL|CHANNEL_PRIVATE/.test(msg)) {
+    return t("send.forbidden", { name: targetName() || t("daily.targetMe") });
+  }
+  return humanError(err);
+}
+
 async function sendSummaryToTelegram() {
   const text = state.summary?.text;
   if (!text) return;
   const btn = $("#ai-send");
   btn.disabled = true;
+  const name = targetName();
   try {
-    await state.service.sendToSaved(toTelegramParts(text));
-    toast(t(state.demo ? "ai.demoSend" : "ai.sent"));
+    await state.service.send(state.settings.daily.target, toTelegramParts(text));
+    toast(state.demo ? t("ai.demoSend") : name ? t("ai.sentTo", { name }) : t("ai.sent"));
   } catch (err) {
-    toast(t("ai.sendFailed", { error: humanError(err) }), "error");
+    toast(t("ai.sendFailed", { error: sendError(err) }), "error", 9000);
   } finally {
     btn.disabled = false;
   }
@@ -1150,9 +1415,9 @@ function initAI() {
       renderAIControls();
     });
   }
-  for (const id of ["#ai-lang", "#ai-length"]) {
+  for (const id of ["#ai-lang", "#ai-length", "#ai-style"]) {
     $(id).addEventListener("change", () => {
-      state.settings.ai = { ...state.settings.ai, lang: $("#ai-lang").value, length: $("#ai-length").value };
+      state.settings.ai = { ...state.settings.ai, lang: $("#ai-lang").value, length: $("#ai-length").value, style: $("#ai-style").value };
       saveSettings();
     });
   }
@@ -1164,6 +1429,7 @@ function initAI() {
   $("#ai-copy").addEventListener("click", () => copyText(toPlain(state.summary?.text || ""), t("ai.copied")));
   $("#ai-send").addEventListener("click", sendSummaryToTelegram);
   $("#ai-close").addEventListener("click", () => showSummary(null));
+  $("#ai-history-btn").addEventListener("click", openHistory);
 
   // ---- settings dialog
   $("#ai-settings-btn").addEventListener("click", openAISettings);
@@ -1173,6 +1439,13 @@ function initAI() {
     b.addEventListener("click", () => {
       dialogProvider = b.dataset.provider;
       settingsError("");
+      renderAISettings();
+    });
+  }
+  for (const b of $$("[data-speed]")) {
+    b.addEventListener("click", () => {
+      state.settings.ai = { ...state.settings.ai, speed: b.dataset.speed };
+      saveSettings();
       renderAISettings();
     });
   }
@@ -1209,6 +1482,7 @@ function settingsError(msg) {
 function renderAISettings() {
   for (const b of $$("[data-provider]")) b.setAttribute("aria-checked", String(b.dataset.provider === dialogProvider));
   for (const p of $$("[data-panel]")) p.hidden = p.dataset.panel !== dialogProvider;
+  for (const b of $$("[data-speed]")) b.setAttribute("aria-checked", String(b.dataset.speed === state.settings.ai.speed));
   for (const p of $$("[data-key-state]")) {
     const k = state.keys[p.dataset.keyState];
     p.textContent = k ? t("aiset.has", { tail: k.slice(-4) }) : t("aiset.none");
@@ -1319,55 +1593,240 @@ const daily = {
   load: () => (state.demo ? state.dailyMem : dailyStore.load()),
   save: (d) => (state.demo ? (state.dailyMem = d) : dailyStore.save(d)),
 };
+const targetCheck = { busy: false, error: "" };
 
 function renderDaily() {
   const d = state.settings.daily;
   $("#daily-enabled").checked = d.enabled;
   $("#daily-fields").hidden = !d.enabled;
-  $("#daily-time").value = d.time;
+  renderDailyTimes();
+  const days = scheduleOf(d).days;
+  for (const b of $$("#daily-days button")) {
+    b.setAttribute("aria-pressed", String(days.includes(+b.dataset.day)));
+    setText(b, t(`day.${b.dataset.day}`));
+  }
+  $("#daily-style").value = d.style;
+  $("#daily-length").value = d.length;
   $("#daily-ai").checked = d.ai;
   $("#daily-send").checked = d.send;
+  $("#daily-target-row").hidden = !d.send;
+  const target = $("#daily-target");
+  if (document.activeElement !== target && !targetCheck.error && !targetCheck.busy) target.value = d.target;
+  renderTargetState();
   $("#daily-excel").checked = d.excel;
+  $("#daily-notify").checked = d.notify && notifyAllowed();
+  renderDailyStatus();
+  $("#daily-now").disabled = state.dailyRunning || state.running;
+  $("#history-btn").disabled = false;
+  renderSendLabel();
+}
+
+/** The report times. Rebuilt only when their number changes, so a time being edited keeps its focus. */
+function renderDailyTimes() {
+  const times = state.settings.daily.times;
+  const box = $("#daily-times");
+  const sig = `${times.length}|${getLang()}`;
+  if (box.dataset.sig !== sig) {
+    box.dataset.sig = sig;
+    const items = times.map((_, i) => {
+      const item = el("span", "time-item");
+      const input = el("input");
+      input.type = "time";
+      input.required = true;
+      input.dir = "ltr";
+      input.setAttribute("aria-label", t("daily.times"));
+      input.addEventListener("change", () => {
+        if (!/^\d{2}:\d{2}$/.test(input.value)) return;
+        const next = [...state.settings.daily.times];
+        next[i] = input.value;
+        saveDaily({ times: next }, true);
+      });
+      item.append(input);
+      if (times.length > 1) {
+        const x = el("button", "icon-btn", "✕");
+        x.type = "button";
+        x.addEventListener("click", () => saveDaily({ times: state.settings.daily.times.filter((_, j) => j !== i) }, true));
+        item.append(x);
+      }
+      return item;
+    });
+    if (times.length < MAX_TIMES) {
+      const add = el("button", "btn btn-link btn-xs", t("daily.addTime"));
+      add.type = "button";
+      add.addEventListener("click", () => {
+        const list = state.settings.daily.times;
+        const last = normTime(list[list.length - 1]);
+        const h = (parseInt(last, 10) + 4) % 24; // suggest 4 hours after the last one
+        saveDaily({ times: [...list, `${String(h).padStart(2, "0")}:${last.slice(3)}`] }, true);
+        $$("#daily-times input").pop()?.focus();
+      });
+      items.push(add);
+    }
+    box.replaceChildren(...items);
+    for (const e of $$("input, button", box)) e.disabled = state.running;
+  }
+  $$(".time-item", box).forEach((item, i) => {
+    const input = $("input", item);
+    if (document.activeElement !== input && input.value !== times[i]) input.value = times[i];
+    $("button", item)?.setAttribute("aria-label", t("daily.removeTime", { time: times[i] }));
+  });
+}
+
+function renderTargetState() {
+  const d = state.settings.daily;
+  const hint = $("#daily-target-state");
+  hint.classList.toggle("is-error", !!targetCheck.error);
+  let lines;
+  if (targetCheck.busy) lines = [t("daily.targetChecking")];
+  else if (targetCheck.error) lines = [t("daily.targetBad", { error: targetCheck.error })];
+  else if (!d.target) lines = [t("daily.targetOk", { name: t("daily.targetMe") })];
+  else lines = [t("daily.targetOk", { name: d.targetTitle || d.target }), t("daily.targetNote")];
+  if (hint.textContent === lines.join("")) return;
+  hint.replaceChildren(...lines.map((l) => {
+    const line = el("span", "hint-line", l);
+    line.dir = "auto";
+    return line;
+  }));
+}
+
+function renderSendLabel() {
+  if (!$("#ai-send").hidden) setText($("#ai-send"), sendLabel());
+}
+
+/** "Next report / last report", or what a report being made is doing right now. */
+function renderDailyStatus() {
+  const box = $("#daily-status");
+  const p = state.dailyRunning ? state.dailyProgress : null;
+  if (p) {
+    const text = p.step === "ai" && p.ai ? aiPhaseText(p.ai)
+      : p.step === "send" ? t("daily.stepSend", { name: targetName() || t("daily.targetMe") })
+      : t("daily.stepCollect", { n: fmtNum(p.n) });
+    let line = $(".daily-run", box);
+    if (!line) {
+      line = el("span", "daily-run");
+      const clock = el("span", "ai-clock");
+      clock.dir = "ltr";
+      clock.setAttribute("aria-hidden", "true");
+      line.append(el("span", "daily-run-text"), clock);
+      box.replaceChildren(line);
+      delete box.dataset.sig;
+    }
+    setText($(".daily-run-text", line), text);
+    setText($(".ai-clock", line), fmtClock(Date.now() - p.startedAt));
+    box.hidden = false;
+    return;
+  }
+  const d = state.settings.daily;
   const st = daily.load();
   const lines = [];
-  if (state.dailyRunning) lines.push(t("daily.running"));
-  else {
-    const next = nextReportAt(d, st.lastRun);
-    if (next) lines.push(t("daily.next", { when: fmtDate(next) }));
-    if (st.lastRun) lines.push(t("daily.last", { when: fmtDate(new Date(st.lastRun)), n: fmtNum(st.lastCount || 0) }));
-  }
-  const status = $("#daily-status");
-  status.replaceChildren(...lines.map((l) => el("span", "", l)));
-  if (st.lastText && !state.dailyRunning) {
+  const next = nextReportAt(d, st.lastRun);
+  if (next) lines.push(t("daily.next", { when: fmtDate(next) }));
+  if (st.lastRun) lines.push(t("daily.last", { when: fmtDate(new Date(st.lastRun)), n: fmtNum(st.lastCount || 0) }));
+  const sig = `${lines.join("\n")}|${!!st.lastText}|${getLang()}`;
+  if (box.dataset.sig === sig) return; // unchanged: don't make screen readers repeat it
+  box.dataset.sig = sig;
+  box.replaceChildren(...lines.map((l) => el("span", "", l)));
+  if (st.lastText) {
     const view = el("button", "btn btn-link btn-sm", t("daily.view"));
     view.type = "button";
     view.addEventListener("click", () => {
-      showSummary({ text: st.lastText, source: "daily" });
+      const last = daily.load();
+      if (!last.lastText) return;
+      showSummary({ text: last.lastText, source: "daily" });
       $("#ai-card").scrollIntoView({ behavior: "smooth", block: "start" });
     });
-    status.append(view);
+    box.append(view);
   }
-  status.hidden = !lines.length;
-  $("#daily-now").disabled = state.dailyRunning || state.running;
+  box.hidden = !lines.length;
 }
 
-function saveDaily(patch) {
+/** @param scheduleChanged times or days changed: count from now, so an earlier time today doesn't fire at once */
+function saveDaily(patch, scheduleChanged = false) {
   const d = { ...state.settings.daily, ...patch };
-  if (patch.enabled && !state.settings.daily.enabled) d.enabledAt = new Date().toISOString();
+  if ((patch.enabled && !state.settings.daily.enabled) || scheduleChanged) d.enabledAt = new Date().toISOString();
   state.settings.daily = d;
   saveSettings();
   renderDaily();
 }
 
+/** Check a typed destination (@channel, link or ID) and keep it with its name. */
+async function setTarget(value) {
+  const ref = value.trim();
+  targetCheck.error = "";
+  if (!ref) {
+    saveDaily({ target: "", targetTitle: "" });
+    return;
+  }
+  const parsed = parseChannelRef(ref);
+  if (parsed.type === "invalid") {
+    targetCheck.error = t("col.invalidRef");
+    renderTargetState();
+    return;
+  }
+  const norm = parsed.type === "username" ? `@${parsed.value}` : parsed.value;
+  if (norm.toLowerCase() === state.settings.daily.target.toLowerCase()) return renderDaily();
+  targetCheck.busy = true;
+  renderTargetState();
+  try {
+    const info = await state.service.resolve(norm);
+    targetCheck.busy = false;
+    $("#daily-target").value = norm;
+    saveDaily({ target: norm, targetTitle: info.title });
+  } catch (err) {
+    targetCheck.busy = false;
+    targetCheck.error = humanError(err);
+    renderTargetState();
+  }
+}
+
+function chooseTarget(ref, title) {
+  targetCheck.error = "";
+  saveDaily({ target: ref, targetTitle: title });
+  $("#picker").close();
+}
+
 function initDaily() {
+  $("#daily-days").replaceChildren(...ALL_DAYS.map((day) => {
+    const b = el("button", "", t(`day.${day}`));
+    b.type = "button";
+    b.dataset.day = day;
+    b.addEventListener("click", () => {
+      const cur = scheduleOf(state.settings.daily).days;
+      const next = cur.includes(day) ? cur.filter((x) => x !== day) : [...cur, day].sort();
+      if (next.length) saveDaily({ days: next }, true); // at least one day stays on
+    });
+    return b;
+  }));
+  for (const b of $$("[data-days]")) {
+    b.addEventListener("click", () => saveDaily({ days: b.dataset.days === "nosat" ? [0, 1, 2, 3, 4, 5] : [...ALL_DAYS] }, true));
+  }
   $("#daily-enabled").addEventListener("change", (e) => saveDaily({ enabled: e.target.checked }));
-  $("#daily-time").addEventListener("change", (e) => {
-    if (/^\d{2}:\d{2}$/.test(e.target.value)) saveDaily({ time: e.target.value, enabledAt: new Date().toISOString() });
-  });
+  $("#daily-style").addEventListener("change", (e) => saveDaily({ style: e.target.value }));
+  $("#daily-length").addEventListener("change", (e) => saveDaily({ length: e.target.value }));
   $("#daily-ai").addEventListener("change", (e) => saveDaily({ ai: e.target.checked }));
   $("#daily-send").addEventListener("change", (e) => saveDaily({ send: e.target.checked }));
   $("#daily-excel").addEventListener("change", (e) => saveDaily({ excel: e.target.checked }));
+  $("#daily-notify").addEventListener("change", async (e) => {
+    const on = e.target.checked && (await allowNotifications());
+    e.target.checked = on;
+    saveDaily({ notify: on });
+  });
+  const target = $("#daily-target");
+  target.addEventListener("change", () => setTarget(target.value));
+  target.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      setTarget(target.value);
+    }
+  });
+  target.addEventListener("input", () => {
+    if (!targetCheck.error) return;
+    targetCheck.error = "";
+    renderTargetState();
+  });
+  $("#daily-target-pick").addEventListener("click", () => openPicker("target"));
   $("#daily-now").addEventListener("click", () => runDaily(true));
+  $("#history-btn").addEventListener("click", openHistory);
 }
 
 let dailyWaitShown = false;
@@ -1387,6 +1846,12 @@ function dailyTick() {
   runDaily(false);
 }
 
+/** Put a line right under the first (title) line of a digest. */
+function underTitle(text, line) {
+  const i = text.indexOf("\n");
+  return i < 0 ? `${text}\n${line}` : `${text.slice(0, i)}\n${line}${text.slice(i)}`;
+}
+
 async function runDaily(manual) {
   if (state.dailyRunning) return;
   if (state.running) return toast(t("daily.wait"), "warn");
@@ -1398,50 +1863,209 @@ async function runDaily(manual) {
     return toast(t("daily.noChannels"), manual ? "warn" : "error");
   }
   const win = reportWindow(st.lastRun, now);
+  const abort = new AbortController();
+  state.dailyAbort = abort;
   state.dailyRunning = true;
+  state.dailyProgress = { step: "collect", n: s.channels.length, startedAt: Date.now() };
   daily.save({ ...st, lastAttempt: now.toISOString() });
   renderDaily();
+  startTicker();
   try {
     const collector = new Collector(state.service, { onLog: (level, msg) => level === "warn" && console.warn(msg) });
     const records = await collector.run({
-      channels: [...s.channels], keywords: s.keywords, options: s.options, start: win.start, end: win.end, mode: "history",
+      channels: [...s.channels], keywords: s.keywords, excludes: s.excludes, options: s.options, start: win.start, end: win.end,
+      mode: "history",
     });
+    if (abort.signal.aborted) return;
     const title = t("daily.heading", { date: fmtDate(now) });
     const range = fmtRange(win.start, win.end);
     let text;
     let notice = "";
     if (s.daily.ai && activeKey() && records.length) {
-      const prompt = buildPrompt(records, { lang: s.ai.lang, length: s.ai.length, period: range, keywords: s.keywords });
-      const res = await summarizeWith(prompt);
-      text = `**${title}**\n${range}\n\n${res.text}`;
-      if (prompt.used < prompt.total) notice = t("ai.truncated", { used: fmtNum(prompt.used), total: fmtNum(prompt.total) });
+      const prompt = buildPrompt(records, { lang: s.ai.lang, length: s.daily.length, style: s.daily.style, period: range, keywords: s.keywords });
+      const ai = { provider: activeProvider(), n: prompt.used, phase: "sending", attempt: 1, of: 1, writing: false, phaseAt: Date.now() };
+      state.dailyProgress = { ...state.dailyProgress, step: "ai", ai };
+      try {
+        const res = await summarizeWith(prompt, {
+          signal: abort.signal,
+          onStatus: (x) => Object.assign(ai, x, { phaseAt: Date.now() }),
+          onText: (snapshot) => (ai.writing = !!snapshot),
+        });
+        text = `**${title}**\n${range}\n\n${res.text}`;
+        if (prompt.used < prompt.total) notice = t("ai.truncated", { used: fmtNum(prompt.used), total: fmtNum(prompt.total) });
+      } catch (err) {
+        if (err instanceof AICancelled) throw err;
+        // The report still goes out, as a basic digest that says why.
+        const why = String(err.message || err).replace(/[*[\]]/g, "");
+        text = underTitle(localDigest(records, { title, range }), t("daily.aiFailed", { error: why }));
+      }
     } else {
       text = localDigest(records, { title, range });
       if (s.daily.ai && !activeKey() && records.length) notice = t("ai.localNote");
     }
-    if (s.daily.send) await state.service.sendToSaved(toTelegramParts(text));
+    let sendFailed = "";
+    if (s.daily.send) {
+      state.dailyProgress = { ...state.dailyProgress, step: "send" };
+      renderDailyStatus();
+      try {
+        await state.service.send(s.daily.target, toTelegramParts(text));
+      } catch (err) {
+        sendFailed = sendError(err); // keep the report anyway; it can be sent again from the summary card
+      }
+    }
     if (s.daily.excel && records.length) {
-      const run = { start: win.start, end: win.end, mode: "history", keywords: s.keywords, options: s.options, doHistory: true, doLive: false };
+      const run = {
+        start: win.start, end: win.end, mode: "history", keywords: s.keywords, excludes: s.excludes, options: s.options,
+        doHistory: true, doLive: false,
+      };
       const chans = collector.summary.channels;
       await downloadWorkbook(records, buildMeta(run, chans, collector.summary.failed),
         chans.map((c) => ({ title: c.title, source: c.source })), reportFileName(win.start, win.end), { summary: text });
     }
     daily.save({ lastRun: now.toISOString(), lastAttempt: now.toISOString(), lastCount: records.length, lastText: text });
-    showSummary({ text, source: "daily", notice });
+    addHistory({ source: "daily", text, count: records.length, period: range });
+    // Don't cover a summary the user is reading or waiting for.
+    if (!state.aiBusy && (manual || !state.summary || state.summary.source === "daily")) showSummary({ text, source: "daily", notice });
     toast(t("daily.done", { n: fmtNum(records.length) }) + (s.daily.send && state.demo ? " " + t("ai.demoSend") : ""));
+    if (sendFailed) toast(t("ai.sendFailed", { error: sendFailed }), "error", 12000);
+    if (s.daily.notify) notify(t("notify.daily"), t("notify.dailyBody", { n: fmtNum(records.length) }), "tg-daily");
   } catch (err) {
-    toast(t("daily.failed", { error: humanError(err) }), "error", 8000);
+    if (!(err instanceof AICancelled) && !abort.signal.aborted) toast(t("daily.failed", { error: humanError(err) }), "error", 8000);
   } finally {
     state.dailyRunning = false;
+    state.dailyProgress = null;
+    state.dailyAbort = null;
     renderDaily();
   }
 }
 
+// ================================================================ history of summaries
+function addHistory(entry) {
+  const item = { id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, at: new Date().toISOString(), ...entry };
+  state.history = [item, ...state.history].slice(0, HISTORY_MAX);
+  if (!state.demo) historyStore.save(state.history);
+  renderHistory();
+}
+
+function openHistory() {
+  const dlg = $("#history");
+  if (!dlg.open) dlg.showModal();
+  renderHistory();
+}
+
+function renderHistory() {
+  const dlg = $("#history");
+  if (!dlg.open) return;
+  const items = state.history.map((h) => {
+    const li = el("li", "history-item");
+    li.tabIndex = 0;
+    li.setAttribute("role", "button");
+    const top = el("div", "history-top");
+    top.append(el("span", `history-src${h.source === "daily" ? " is-daily" : ""}`, t(h.source === "daily" ? "hist.daily" : "hist.manual")));
+    const when = new Date(h.at);
+    if (!isNaN(when)) top.append(el("span", "", fmtDate(when)));
+    if (h.count) top.append(el("span", "", t("hist.count", { n: fmtNum(h.count) })));
+    const first = toPlain(h.text).split("\n").map((l) => l.trim()).find(Boolean) || "";
+    const line = el("div", "history-line", first);
+    line.dir = "auto";
+    li.append(top, line);
+    const open = () => {
+      dlg.close();
+      showSummary({ text: h.text, source: h.source === "daily" ? "daily" : "history", meta: h.period || "" });
+      $("#ai-card").scrollIntoView({ behavior: "smooth", block: "start" });
+    };
+    li.addEventListener("click", open);
+    li.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        open();
+      }
+    });
+    return li;
+  });
+  $("#history-list").replaceChildren(...(items.length ? items : [el("li", "picker-empty", t("hist.empty"))]));
+  $("#history-note").textContent = t("hist.note", { n: fmtNum(HISTORY_MAX) });
+  $("#history-clear").disabled = !state.history.length;
+}
+
+function initHistory() {
+  $("#history-clear").addEventListener("click", () => {
+    if (!confirm(t("hist.clearConfirm"))) return;
+    state.history = [];
+    if (!state.demo) historyStore.clear();
+    renderHistory();
+    toast(t("hist.cleared"));
+  });
+}
+
+// ================================================================ browser notifications
+const canNotify = () => "Notification" in window;
+const notifyAllowed = () => canNotify() && Notification.permission === "granted";
+
+/** Ask once (after a click). True when the browser will show notifications. */
+async function allowNotifications() {
+  if (!canNotify()) {
+    toast(t("notify.unsupported"), "warn");
+    return false;
+  }
+  let perm = Notification.permission;
+  if (perm === "default") {
+    try {
+      perm = await Notification.requestPermission();
+    } catch {
+      perm = "denied";
+    }
+  }
+  if (perm !== "granted") toast(t("notify.blocked"), "warn", 10000);
+  return perm === "granted";
+}
+
+/** A system notification - only while the page is out of sight (otherwise the page shows it). */
+function notify(title, body, tag) {
+  if (!notifyAllowed() || document.visibilityState === "visible") return;
+  try {
+    const n = new Notification(title, { body, tag, lang: getLang(), dir: "auto" });
+    n.onclick = () => {
+      window.focus();
+      n.close();
+    };
+  } catch {
+    /* some mobile browsers only show notifications from a service worker */
+  }
+}
+
+const excerpt = (text, max = 160) => {
+  const s = String(text || "").replace(/\s+/g, " ").trim();
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+};
+
+// New live messages are announced together, at most every few seconds.
+const liveQueue = [];
+let liveTimer = 0;
+function queueLiveNotice(rec) {
+  if (!state.settings.notify?.live || document.visibilityState === "visible") return;
+  liveQueue.push(rec);
+  if (!liveTimer) liveTimer = setTimeout(flushLiveNotices, NOTIFY_EVERY_MS);
+}
+function flushLiveNotices() {
+  liveTimer = 0;
+  const recs = liveQueue.splice(0);
+  if (recs.length === 1) notify(recs[0].channelTitle, excerpt(recs[0].text), "tg-live");
+  else if (recs.length) {
+    const names = [...new Set(recs.map((r) => r.channelTitle))];
+    const list = names.slice(0, 3).join(", ") + (names.length > 3 ? "…" : "");
+    notify(t("notify.many", { n: fmtNum(recs.length) }), t("notify.manyBody", { list }), "tg-live");
+  }
+}
+
 // ================================================================ channel picker
-async function openPicker() {
+/** mode "channels": add/remove channels to collect from; "target": choose where summaries are sent. */
+async function openPicker(mode = "channels") {
+  state.pickerMode = mode;
   const dlg = $("#picker");
-  dlg.showModal();
+  renderPickerHead();
   $("#picker-search").value = "";
+  if (!dlg.open) dlg.showModal();
   if (!state.dialogs) {
     $("#picker-list").replaceChildren(el("li", "picker-empty", t("picker.loading")));
     try {
@@ -1452,30 +2076,63 @@ async function openPicker() {
     }
   }
   renderPicker();
-  $("#picker-search").focus();
+  if (!matchMedia("(pointer: coarse)").matches) $("#picker-search").focus();
+}
+
+function renderPickerHead() {
+  const target = state.pickerMode === "target";
+  $("#picker-title").textContent = t(target ? "picker.targetTitle" : "picker.title");
+  $("#picker-foot").textContent = t(target ? "picker.targetFooter" : "picker.footer");
+}
+
+function pickerItem({ title, sub, mark, current, onPick, icon }) {
+  const li = el("li", `picker-item${current ? " is-current" : ""}`);
+  li.tabIndex = 0;
+  li.setAttribute("role", "button");
+  const info = el("div");
+  const name = el("div", "picker-name", title);
+  name.dir = "auto";
+  info.append(name);
+  if (sub) info.append(el("div", "picker-sub", sub));
+  li.append(avatar(icon || title), info, el("span", "added", mark || ""));
+  li.addEventListener("click", onPick);
+  li.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      onPick();
+    }
+  });
+  return li;
 }
 
 function renderPicker() {
-  if (!state.dialogs || !$("#picker").open) return;
+  if (!$("#picker").open) return;
+  renderPickerHead();
+  if (!state.dialogs) return;
   const q = normalizeText($("#picker-search").value.trim());
   const s = state.settings;
-  const has = (ref) => s.channels.some((r) => r.toLowerCase() === ref.toLowerCase());
-  const items = state.dialogs
-    .filter((d) => !q || normalizeText(d.title).includes(q) || d.username.toLowerCase().includes(q))
-    .map((d) => {
-      const ref = d.username ? `@${d.username}` : d.id;
-      const li = el("li", "picker-item");
-      li.tabIndex = 0;
-      li.setAttribute("role", "button");
-      const info = el("div");
-      const sub = [t(`picker.${d.kind}`), d.username ? `@${d.username}` : t("picker.private"),
-        d.members ? t("picker.members", { n: fmtNum(d.members) }) : null].filter(Boolean).join(" · ");
-      const name = el("div", "picker-name", d.title);
-      name.dir = "auto";
-      info.append(name, el("div", "picker-sub", sub));
-      li.append(avatar(d.title), info, el("span", "added", has(ref) ? t("picker.added") : ""));
-      const toggle = () => {
-        if (has(ref)) s.channels = s.channels.filter((r) => r.toLowerCase() !== ref.toLowerCase());
+  const target = state.pickerMode === "target";
+  const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+  const has = (ref) => s.channels.some((r) => same(r, ref));
+  const items = [];
+  if (target && (!q || normalizeText(t("daily.targetMe")).includes(q))) {
+    const current = !s.daily.target;
+    items.push(pickerItem({ title: t("daily.targetMe"), icon: "★", current, mark: current ? "✓" : "", onPick: () => chooseTarget("", "") }));
+  }
+  for (const d of state.dialogs) {
+    if (q && !normalizeText(d.title).includes(q) && !d.username.toLowerCase().includes(q)) continue;
+    const ref = d.username ? `@${d.username}` : d.id;
+    const sub = [t(`picker.${d.kind}`), d.username ? `@${d.username}` : t("picker.private"),
+      d.members ? t("picker.members", { n: fmtNum(d.members) }) : null].filter(Boolean).join(" · ");
+    if (target) {
+      const current = !!s.daily.target && same(s.daily.target, ref);
+      items.push(pickerItem({ title: d.title, sub, current, mark: current ? "✓" : "", onPick: () => chooseTarget(ref, d.title) }));
+      continue;
+    }
+    items.push(pickerItem({
+      title: d.title, sub, mark: has(ref) ? t("picker.added") : "",
+      onPick: () => {
+        if (has(ref)) s.channels = s.channels.filter((r) => !same(r, ref));
         else {
           s.channels.push(ref);
           if (!d.username) s.labels = { ...(s.labels || {}), [ref]: d.title };
@@ -1483,16 +2140,9 @@ function renderPicker() {
         saveSettings();
         renderSetup();
         renderPicker();
-      };
-      li.addEventListener("click", toggle);
-      li.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          toggle();
-        }
-      });
-      return li;
-    });
+      },
+    }));
+  }
   $("#picker-list").replaceChildren(...(items.length ? items : [el("li", "picker-empty", t("picker.none"))]));
 }
 
@@ -1507,10 +2157,11 @@ function init() {
   initResults();
   initAI();
   initDaily();
+  initHistory();
   $("#picker-search").addEventListener("input", renderPicker);
 
   window.addEventListener("beforeunload", (e) => {
-    if (state.running || state.aiBusy || state.records.length > state.exported) {
+    if (state.running || state.aiBusy || state.dailyRunning || state.records.length > state.exported) {
       e.preventDefault();
       e.returnValue = "";
     }

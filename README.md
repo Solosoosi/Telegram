@@ -52,15 +52,25 @@ your messages. The Excel file is created in your browser too.
    message is collected. Hebrew keywords also match text with niqqud, any style of
    gershayim/geresh (`צה"ל` = `צה״ל` = `צה''ל`), and, with *whole words*, the prefixes
    ו ה ב כ ל מ ש (`ביטקוין` finds `והביטקוין` but not `ביטקוינים`).
+   - **Leave out messages with:** words that drop a message even when it matches a keyword
+     (handy against ads and promos).
+   - **Skip forwarded messages:** keep only what the channels wrote themselves.
 4. **Period and method.** Pick *From* and *To* (or use the quick buttons), then choose
    *History + Live*, *History* or *Live only*. With a *To* date in the future, the app keeps
-   listening for new messages until then.
-5. Click **Start collecting**. Results appear as they come in, with keyword highlights,
-   search, a channel filter and direct links. Click **Export Excel** at any time, including
-   while it is still listening.
+   listening for new messages until then. Switch on **Browser notification for new messages**
+   to be told about new live messages while the tab is in the background.
+5. Click **Start collecting**. Results appear as they come in, with keyword highlights and
+   direct links. Above the results you can:
+   - search, and filter by channel or by time (*last hour*, *6 hours*, *24 hours*);
+   - sort newest or oldest first;
+   - **Hide repeats:** the same post published again (in the same channel or in others) is shown
+     once, marked *Also in: …* or *Posted N times*;
+   - **Export Excel** at any time, including while it is still listening, with **All**, only the
+     messages **Shown** (with the filters) or only the **Selected** ones. The file's summary sheet
+     says which.
 
-Your channels, keywords and options are remembered in your browser, but the dates are
-chosen each time.
+Your channels, keywords and options (including the result view) are remembered in your browser,
+but the dates are chosen each time.
 
 ## AI summary
 
@@ -78,10 +88,24 @@ channels are merged, and each item links to its source messages.
      before you run it and the actual cost afterwards.
 2. After collecting, tick the messages you want (or **Select all shown**), or leave nothing ticked
    to summarize everything that is currently shown (search and channel filter apply).
-3. Choose the language (Hebrew by default, English, or the language of the messages), the length
-   and, optionally, a focus ("only the north", "only economics"), then click **Summarize**.
-4. **Copy** it, **Send to my Saved Messages** in Telegram, or click **Export Excel**: the summary
-   is added as an *AI Summary* sheet.
+3. Choose the language (Hebrew by default, English, or the language of the messages), the length,
+   the style (**By topic**, **Headlines only** or **Timeline**) and, optionally, a focus
+   ("only the north", "only economics"), then click **Summarize**.
+4. **Copy** it, **Send** it in Telegram (to your Saved Messages, or to the chat chosen under
+   *Daily report → Send to*), or click **Export Excel**: the summary is added as an *AI Summary* sheet.
+5. **History** (in the summary card or under the daily report) keeps the last 20 summaries and
+   daily reports on this device, so you can open them again. They are deleted when you log out,
+   or with **Delete history**.
+
+**While you wait** the card shows what is happening (sending, reading and thinking, writing) and
+a timer. If the AI service is busy or its per-minute limit is reached, the app waits and **tries
+again by itself** (up to 3 attempts) and shows the countdown. After 45 seconds without an answer it
+says so and suggests how to make it faster; if nothing at all arrives for **3 minutes** it stops
+and says so. **Cancel** stops at any time. If an error happens halfway, the part that arrived is
+kept on screen.
+
+**Speed** (in AI settings): *Fast* answers within seconds and suits most summaries; *Balanced*
+(the default) and *Thorough* let the model think longer, for big or complicated batches.
 
 Details: with Claude, summaries use Claude Opus 5.5 (`claude-opus-5-5`) with automatic
 server-side fallback, so if the model declines a batch, a fallback model answers in the same request
@@ -97,11 +121,21 @@ Telegram login: for this tab only, or encrypted on the device with "Remember me"
 
 ## Daily report
 
-In the setup panel, under **Daily report**, switch on *Send me a daily report* and choose a time.
-At that time the app collects everything posted since the last report in your saved channels
-(matching your keywords), summarizes it with AI (or makes a basic digest if there is no API key),
-and sends it to your **Saved Messages** in Telegram. It can also download an Excel file.
-**Make a report now** runs it immediately.
+In the setup panel, under **Daily report**, switch on *Send me a daily report*. You can choose:
+
+- **Times:** up to 4 times a day (*+ Add a time*).
+- **Days:** any days of the week (*Every day* / *Not on Saturday* are one click).
+- **Report:** its own style (by topic, headlines only, timeline) and length.
+- **Summarize with AI** (or a basic digest without a key). If the AI fails, the report still goes
+  out as a basic digest that says why.
+- **Send in Telegram**, to **your Saved Messages** (the default) or to a channel or group you can
+  post in: type `@name`, a `t.me` link or an ID, or click **Choose**. The app checks it right away.
+  If sending fails, the report is kept and shown in the app so you can send it by hand.
+- **Also download an Excel file**, and a **browser notification** when the report is ready.
+
+At each report time the app collects everything posted since the last report in your saved
+channels (with your keywords and filters) and makes the report. While it works, the panel shows
+each step with a timer. **Make a report now** runs it immediately.
 
 The report runs inside the open app, so keep the page open (a pinned tab works). If the computer
 was off or the page was closed at report time, the report is made as soon as you open the app
@@ -113,8 +147,9 @@ again. It covers up to the last 3 days.
 - **"Remember me on this device":** the login is saved on this device only, **encrypted with
   AES-256** using a passphrase you choose (PBKDF2 with 310,000 iterations). Next time you
   just enter the passphrase.
-- **Log out** ends the Telegram session and deletes anything saved on the device. You can
-  also end it from Telegram under *Settings → Devices*.
+- **Log out** ends the Telegram session and deletes anything saved on the device (including
+  the summary history and the last daily report). You can also end it from Telegram under
+  *Settings → Devices*.
 - The site uses a strict Content-Security-Policy. It can only run its own code and can only
   connect to Telegram's servers and, for AI summaries, to the AI service you chose
   (`generativelanguage.googleapis.com` or `api.anthropic.com`).

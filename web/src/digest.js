@@ -5,6 +5,7 @@
 // This module turns that text into tokens (for safe on-page rendering), into Telegram
 // messages with formatting entities, and into plain text (Excel / clipboard).
 // It also builds a basic digest without AI (fallback and demo).
+import { collapseRepeats } from "./core.js";
 import { t } from "./i18n.js";
 
 const SAFE_URL = /^https?:\/\//i;
@@ -110,12 +111,15 @@ export function localDigest(records, { title = "", range = "", perChannel = 5 } 
     lines.push(t("digest.none"));
     return lines.join("\n");
   }
+  // A post repeated (in the same channel or in others) is listed once, where it first appeared.
+  const { kept } = collapseRepeats(records);
   const groups = new Map();
-  for (const r of [...records].sort((a, b) => b.postedAt - a.postedAt)) {
+  for (const r of [...kept].sort((a, b) => b.postedAt - a.postedAt)) {
     if (!groups.has(r.channelTitle)) groups.set(r.channelTitle, []);
     groups.get(r.channelTitle).push(r);
   }
-  lines.push(t("digest.count", { n: records.length, k: groups.size, range }));
+  const channels = new Set(records.map((r) => r.channelTitle)).size;
+  lines.push(t("digest.count", { n: records.length, k: channels, range }));
   for (const [channel, recs] of groups) {
     lines.push("", `**${safeLabel(channel)}** (${recs.length})`);
     for (const r of recs.slice(0, perChannel)) {

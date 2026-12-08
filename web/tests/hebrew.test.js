@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import ExcelJS from "exceljs";
 import { buildPrompt, estimateTokens, MAX_INPUT_CHARS } from "../src/ai.js";
 import { buildRecord, KeywordMatcher, normalizeText } from "../src/core.js";
-import { isDue, lastSlot, nextReportAt, nextSlot, reportWindow } from "../src/daily.js";
+import { isDue, lastSlot, nextReportAt, nextSlot, reportWindow, scheduleOf } from "../src/daily.js";
 import { DemoService } from "../src/demo.js";
 import { localDigest, normalizeDigest, parseInline, toPlain, toTelegramParts } from "../src/digest.js";
 import { buildWorkbook } from "../src/excel.js";
@@ -120,6 +120,11 @@ describe("digest formatting", () => {
     expect(d.indexOf("שנייה")).toBeLessThan(d.indexOf("ראשונה")); // newest first
     expect(localDigest([], { title: "דוח" })).toContain("לא נמצאו הודעות");
   });
+  it("local digest lists a repeated post once", () => {
+    const d = localDigest([rec("אזעקה בצפון, פרטים בהמשך", 1, 30), rec("אזעקה בצפון - פרטים בהמשך!", 2, 20), rec("ידיעה אחרת לגמרי היום", 3, 10)]);
+    expect(d.match(/אזעקה בצפון/g)).toHaveLength(1);
+    expect(d).toContain("3 הודעות");
+  });
 });
 
 describe("daily schedule", () => {
@@ -146,6 +151,24 @@ describe("daily schedule", () => {
     expect(isDue(daily, null, at(15, 1))).toBe(false);
     expect(nextReportAt(daily, null, at(15, 1))).toEqual(at(8, 0, 1));
     expect(isDue(daily, null, at(8, 0, 1))).toBe(true);
+  });
+  it("handles several times a day", () => {
+    const daily = { enabled: true, times: ["20:00", "08:00", "13:30"], enabledAt: at(6, 0, -3).toISOString() };
+    expect(scheduleOf(daily).times).toEqual(["08:00", "13:30", "20:00"]);
+    expect(lastSlot(daily, at(14))).toEqual(at(13, 30));
+    expect(nextSlot(daily, at(14))).toEqual(at(20));
+    expect(nextSlot(daily, at(21))).toEqual(at(8, 0, 1));
+    expect(isDue(daily, at(8, 5), at(13, 31))).toBe(true); // morning report done, midday one due
+    expect(isDue(daily, at(13, 35), at(19))).toBe(false);
+  });
+  it("only on the chosen weekdays", () => {
+    const monday = at(9); // 7 Dec 2026 is a Monday
+    expect(monday.getDay()).toBe(1);
+    const daily = { enabled: true, times: ["08:00"], days: [0, 2, 3, 4, 5], enabledAt: at(6, 0, -3).toISOString() };
+    expect(lastSlot(daily, monday)).toEqual(at(8, 0, -1)); // Sunday's
+    expect(isDue(daily, at(8, 5, -1), monday)).toBe(false); // no report on Monday
+    expect(nextReportAt(daily, at(8, 5, -1), monday)).toEqual(at(8, 0, 1)); // Tuesday
+    expect(scheduleOf({ days: [] }).days).toEqual([0, 1, 2, 3, 4, 5, 6]);
   });
   it("covers since the last report, at most 3 days", () => {
     expect(reportWindow(null, at(8)).start).toEqual(at(8, 0, -1));
@@ -175,6 +198,13 @@ describe("AI prompt", () => {
     expect(p.chars).toBeLessThanOrEqual(MAX_INPUT_CHARS + 5000);
     expect(p.user).toContain(`https://t.me/news24/120`); // newest kept
     expect(p.user).not.toContain(`https://t.me/news24/1"`); // oldest dropped
+  });
+  it("asks for the chosen style and length", () => {
+    const recs = [rec("פוסט", 1)];
+    expect(buildPrompt(recs).user).toMatch(/bold headline on its own line/);
+    expect(buildPrompt(recs, { style: "headlines" }).user).toMatch(/only a list of headlines/);
+    expect(buildPrompt(recs, { style: "timeline", length: "short" }).user).toMatch(/a timeline, oldest first[\s\S]*3-5 most important/);
+    expect(buildPrompt(recs, { style: "nonsense" }).user).toMatch(/bold headline on its own line/);
   });
   it("estimates more tokens per character for Hebrew", () => {
     expect(estimateTokens("שלום".repeat(100))).toBeGreaterThan(estimateTokens("abcd".repeat(100)));
@@ -206,6 +236,12 @@ describe("demo Saved Messages", () => {
   it("records what would be sent", async () => {
     const svc = new DemoService();
     await svc.sendToSaved(toTelegramParts("**א**"));
-    expect(svc.saved[0].text).toBe("א");
+    expect(svc.saved[0]).toMatchObject({ text: "א", to: "me" });
+  });
+  it("can send to a chosen channel instead", async () => {
+    const svc = new DemoService();
+    await svc.send("@techbriefing_demo", toTelegramParts("דוח"));
+    expect(svc.saved[0]).toMatchObject({ text: "דוח", to: "Tech Briefing" });
+    await expect(svc.send("@nope_channel", toTelegramParts("x"))).rejects.toThrow();
   });
 });

@@ -48,7 +48,8 @@ export class Collector {
   }
 
   /**
-   * @param {{channels:string[], keywords:string[], options:object, start:Date, end:Date, mode:string, pollSeconds:number}} p
+   * @param {{channels:string[], keywords:string[], excludes?:string[], options:object, start:Date, end:Date,
+   *          mode:string, pollSeconds:number}} p
    */
   async run(p) {
     const startSec = Math.floor(p.start.getTime() / 1000);
@@ -60,7 +61,7 @@ export class Collector {
       this.h.onLog("info", t("col.historyOnly"));
       doLive = false;
     }
-    this.matcher = new KeywordMatcher(p.keywords, p.options);
+    this.matcher = new KeywordMatcher(p.keywords, { ...p.options, exclude: p.excludes || [] });
     this.summary = { requested: [...p.channels], channels: [], failed: [], doHistory, doLive, ...p };
 
     // 1. Resolve channels
@@ -191,5 +192,8 @@ export function humanError(err) {
     return t("col.flood", { s });
   }
   if (/CHANNEL_PRIVATE|CHAT_ADMIN_REQUIRED/.test(msg)) return t("col.noAccess");
+  if (/USERNAME_NOT_OCCUPIED|USERNAME_INVALID|CHANNEL_INVALID|PEER_ID_INVALID|No user has|Cannot find any entity|Could not find the input entity/i.test(msg)) {
+    return t("col.noSuchChat");
+  }
   return msg;
 }

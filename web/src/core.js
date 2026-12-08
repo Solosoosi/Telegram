@@ -48,14 +48,23 @@ export function escapeRegExp(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** Keyword filter. No keywords = every message matches (returns []). */
+const cleanList = (words) => [...new Set((words || []).map((k) => String(k).trim()).filter(Boolean))];
+
+/**
+ * Keyword filter. No keywords = every message matches (returns []).
+ * exclude: messages containing any of these words are left out, whatever the keywords say.
+ * skipForwarded: leave out messages forwarded from elsewhere.
+ */
 export class KeywordMatcher {
-  constructor(keywords = [], { caseSensitive = false, wholeWord = false, match = "any", searchInLinks = true } = {}) {
-    this.keywords = [...new Set(keywords.map((k) => String(k).trim()).filter(Boolean))];
+  constructor(keywords = [], { caseSensitive = false, wholeWord = false, match = "any", searchInLinks = true, exclude = [], skipForwarded = false } = {}) {
+    this.keywords = cleanList(keywords);
+    this.excludes = cleanList(exclude);
     this.match = match === "all" ? "all" : "any";
     this.searchInLinks = searchInLinks;
+    this.skipForwarded = !!skipForwarded;
     const flags = "u" + (caseSensitive ? "" : "i");
     this.patterns = this.keywords.map((kw) => [kw, new RegExp(keywordSource(kw, { wholeWord }), flags)]);
+    this.excludePatterns = this.excludes.map((kw) => new RegExp(keywordSource(kw, { wholeWord }), flags));
     // Used by the UI to highlight matches inside message text.
     this.highlighter = this.patterns.length
       ? new RegExp(this.patterns.map(([, re]) => `(?:${re.source})`).join("|"), "g" + flags)
@@ -68,8 +77,10 @@ export class KeywordMatcher {
 
   /** @returns {string[] | null} matched keywords, or null when the message is excluded */
   test(text) {
+    const s = text || "";
+    if (this.excludePatterns.some((re) => re.test(s))) return null;
     if (!this.patterns.length) return [];
-    const found = this.patterns.filter(([, re]) => re.test(text || "")).map(([kw]) => kw);
+    const found = this.patterns.filter(([, re]) => re.test(s)).map(([kw]) => kw);
     if (this.match === "all") return found.length === this.patterns.length ? found : null;
     return found.length ? found : null;
   }
@@ -196,6 +207,7 @@ function forwardedFrom(msg) {
 /** Convert a Telegram message into a report row, or null when it should be skipped. */
 export function buildRecord(msg, channel, matcher, collectedVia) {
   if (msg.action) return null; // service messages (joins, pins, ...)
+  if (matcher.skipForwarded && msg.fwdFrom) return null;
   const text = msg.message || "";
   if (!text.trim()) return null; // text & links only: skip pure media without a caption
   const links = extractLinks(msg);
@@ -218,4 +230,36 @@ export function buildRecord(msg, channel, matcher, collectedVia) {
     source: channelSource(channel),
     collectedVia,
   };
+}
+
+// ---------------------------------------------------------------- repeats
+/**
+ * The same key for reposts of the same text in different channels (or the same channel):
+ * links, punctuation, niqqud, quote styles, case and spacing are ignored. Short texts get no
+ * key, so one-word posts are never treated as repeats.
+ */
+export function repeatKey(text) {
+  const s = normalizeText(text).replace(URL_RE, " ").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  return s.length >= 12 ? s : "";
+}
+
+/**
+ * Keep the first post of each repeated text.
+ * @returns {{kept: object[], repeats: Map<object, object[]>}} kept keeps the input order;
+ *          repeats maps each kept record to its later copies (oldest first)
+ */
+export function collapseRepeats(records, keyOf = (r) => repeatKey(r.text)) {
+  const first = new Map();
+  const repeats = new Map();
+  for (const r of [...records].sort((a, b) => a.postedAt - b.postedAt || String(a.key).localeCompare(String(b.key)))) {
+    const k = keyOf(r);
+    if (!k) continue;
+    if (first.has(k)) repeats.get(first.get(k)).push(r);
+    else {
+      first.set(k, r);
+      repeats.set(r, []);
+    }
+  }
+  const dropped = new Set([...repeats.values()].flat());
+  return { kept: records.filter((r) => !dropped.has(r)), repeats };
 }

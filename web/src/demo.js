@@ -98,7 +98,7 @@ export class DemoService {
   async resolve(ref) {
     const r = String(ref).trim().replace(/^https?:\/\/t\.me\//i, "").replace(/^@/, "").toLowerCase();
     const ch = CHANNELS.find((c) => c.username.toLowerCase() === r || mid(c.id) === r || String(c.id) === r);
-    if (!ch) throw new Error("No channel with that name in the demo (try @marketpulse_demo)");
+    if (!ch) throw new Error("USERNAME_NOT_OCCUPIED"); // what Telegram answers for an unknown name
     const entity = { className: "Channel", id: ch.id, title: ch.title, username: ch.username || null };
     return { entity, peerId: mid(ch.id), title: ch.title, username: ch.username, ref };
   }
@@ -135,9 +135,14 @@ export class DemoService {
     };
   }
 
-  /** Demo: nothing is really sent. Keeps the parts so tests can inspect them. */
-  async sendToSaved(parts) {
-    this.saved = [...(this.saved || []), ...parts];
+  /** Demo: nothing is really sent. Keeps the parts (and where they would go) so tests can inspect them. */
+  async send(target, parts) {
+    const to = target ? (await this.resolve(target)).title : "me";
+    this.saved = [...(this.saved || []), ...parts.map((p) => ({ ...p, to }))];
+  }
+
+  sendToSaved(parts) {
+    return this.send("", parts);
   }
 
   /** Post a new message in a random demo channel. */

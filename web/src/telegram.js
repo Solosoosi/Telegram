@@ -142,19 +142,26 @@ export class TelegramService {
   }
 
   /**
-   * Send text to the user's own "Saved Messages" chat.
+   * Send text to a chat: the user's own "Saved Messages" (target "") or a channel/group they
+   * can post in (@username, t.me link or ID).
+   * @param {string} target
    * @param {{text:string, entities:{type:'bold'|'link', offset:number, length:number, url?:string}[]}[]} parts
    *        already split to Telegram's size limit (see digest.toTelegramParts)
    */
-  async sendToSaved(parts) {
+  async send(target, parts) {
+    const peer = target ? (await this.resolve(target)).entity : "me";
     for (const part of parts) {
       const formattingEntities = part.entities.map((e) =>
         e.type === "link"
           ? new Api.MessageEntityTextUrl({ offset: e.offset, length: e.length, url: e.url })
           : new Api.MessageEntityBold({ offset: e.offset, length: e.length }),
       );
-      await this.client.sendMessage("me", { message: part.text, formattingEntities, linkPreview: false });
+      await this.client.sendMessage(peer, { message: part.text, formattingEntities, linkPreview: false });
     }
+  }
+
+  sendToSaved(parts) {
+    return this.send("", parts);
   }
 
   onNewMessage(cb) {

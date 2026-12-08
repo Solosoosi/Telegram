@@ -185,10 +185,20 @@
               <button class="btn btn-secondary" type="submit" data-i18n="setup.add"></button>
             </form>
             <p id="keyword-hint" class="hint"></p>
+            <div class="sub-block">
+              <h3 class="sub-head" data-i18n="setup.exclude"></h3>
+              <div id="exclude-chips" class="chips"></div>
+              <form id="exclude-add" class="add-row">
+                <input id="exclude-input" data-i18n-ph="setup.excludePh" autocomplete="off" dir="auto" />
+                <button class="btn btn-secondary" type="submit" data-i18n="setup.add"></button>
+              </form>
+              <p class="hint" data-i18n="setup.excludeHint"></p>
+            </div>
             <div class="toggles">
               <label class="switch"><input id="opt-case" type="checkbox" /><span></span><em data-i18n="setup.case"></em></label>
               <label class="switch"><input id="opt-word" type="checkbox" /><span></span><em data-i18n="setup.word"></em></label>
               <label class="switch"><input id="opt-links" type="checkbox" /><span></span><em data-i18n="setup.links"></em></label>
+              <label class="switch"><input id="opt-fwd" type="checkbox" /><span></span><em data-i18n="setup.skipFwd"></em></label>
             </div>
           </div>
 
@@ -227,6 +237,7 @@
               <button type="button" data-mode="live" role="radio" data-i18n="mode.live"></button>
             </div>
             <p id="mode-hint" class="hint"></p>
+            <label id="notify-live-row" class="switch notify-row"><input id="notify-live" type="checkbox" /><span></span><em data-i18n="setup.notifyLive"></em></label>
           </div>
 
           <p id="setup-error" class="form-error" role="alert" hidden></p>
@@ -237,19 +248,58 @@
             <h2 data-i18n="daily.title"></h2>
             <label class="switch"><input id="daily-enabled" type="checkbox" /><span></span><em data-i18n="daily.enable"></em></label>
             <div id="daily-fields" class="daily-fields">
-              <label class="field field-inline">
-                <span data-i18n="daily.time"></span>
-                <input id="daily-time" type="time" dir="ltr" />
-              </label>
+              <div class="field">
+                <span data-i18n="daily.times"></span>
+                <div id="daily-times" class="time-list"></div>
+              </div>
+              <div class="field">
+                <span class="field-head">
+                  <span data-i18n="daily.days"></span>
+                  <span class="day-presets">
+                    <button type="button" class="btn btn-link btn-xs" data-days="all" data-i18n="daily.everyDay"></button>
+                    <button type="button" class="btn btn-link btn-xs" data-days="nosat" data-i18n="daily.noSat"></button>
+                  </span>
+                </span>
+                <div id="daily-days" class="day-picks" role="group" data-i18n-aria="daily.days"></div>
+              </div>
+              <div class="field">
+                <span data-i18n="daily.content"></span>
+                <div class="inline-selects">
+                  <select id="daily-style" data-i18n-aria="ai.style">
+                    <option value="topics" data-i18n="ai.styleTopics"></option>
+                    <option value="headlines" data-i18n="ai.styleHeadlines"></option>
+                    <option value="timeline" data-i18n="ai.styleTimeline"></option>
+                  </select>
+                  <select id="daily-length" data-i18n-aria="ai.length">
+                    <option value="short" data-i18n="ai.short"></option>
+                    <option value="medium" data-i18n="ai.medium"></option>
+                    <option value="detailed" data-i18n="ai.detailed"></option>
+                  </select>
+                </div>
+              </div>
               <div class="toggles">
                 <label class="switch"><input id="daily-ai" type="checkbox" /><span></span><em data-i18n="daily.ai"></em></label>
                 <label class="switch"><input id="daily-send" type="checkbox" /><span></span><em data-i18n="daily.send"></em></label>
+              </div>
+              <div id="daily-target-row" class="field target-field">
+                <span data-i18n="daily.target"></span>
+                <div class="add-row">
+                  <input id="daily-target" data-i18n-ph="daily.targetPh" autocomplete="off" spellcheck="false" dir="auto" />
+                  <button id="daily-target-pick" class="btn btn-secondary" type="button" data-i18n="daily.targetPick"></button>
+                </div>
+                <p id="daily-target-state" class="hint"></p>
+              </div>
+              <div class="toggles">
                 <label class="switch"><input id="daily-excel" type="checkbox" /><span></span><em data-i18n="daily.excel"></em></label>
+                <label class="switch"><input id="daily-notify" type="checkbox" /><span></span><em data-i18n="daily.notify"></em></label>
               </div>
               <p class="hint" data-i18n="daily.explain"></p>
             </div>
             <p id="daily-status" class="daily-status" aria-live="polite"></p>
-            <button id="daily-now" class="btn btn-secondary btn-sm" type="button" data-i18n="daily.runNow"></button>
+            <div class="daily-actions">
+              <button id="daily-now" class="btn btn-secondary btn-sm" type="button" data-i18n="daily.runNow"></button>
+              <button id="history-btn" class="btn btn-link btn-sm" type="button" data-i18n="hist.title"></button>
+            </div>
           </div>
         </aside>
 
@@ -279,6 +329,7 @@
               <span class="ai-head-info">
                 <button id="ai-provider" class="btn btn-link btn-sm" type="button"></button>
                 <span id="ai-estimate" class="muted small"></span>
+                <button id="ai-history-btn" class="btn btn-link btn-sm" type="button" data-i18n="ai.history"></button>
               </span>
             </div>
             <div class="ai-controls">
@@ -302,6 +353,14 @@
                   <option value="detailed" data-i18n="ai.detailed"></option>
                 </select>
               </label>
+              <label class="mini-field">
+                <span data-i18n="ai.style"></span>
+                <select id="ai-style">
+                  <option value="topics" data-i18n="ai.styleTopics"></option>
+                  <option value="headlines" data-i18n="ai.styleHeadlines"></option>
+                  <option value="timeline" data-i18n="ai.styleTimeline"></option>
+                </select>
+              </label>
               <input id="ai-focus" class="ai-focus" data-i18n-ph="ai.focusPh" autocomplete="off" dir="auto" maxlength="300" />
               <button id="ai-run" class="btn btn-primary" type="button">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3Z" /></svg>
@@ -310,6 +369,13 @@
               <button id="ai-cancel" class="btn btn-ghost" type="button" data-i18n="ai.cancel" hidden></button>
             </div>
             <div id="ai-output" class="ai-output" hidden>
+              <div id="ai-status" class="ai-status" hidden>
+                <span class="ai-spin" aria-hidden="true"></span>
+                <span id="ai-phase" class="ai-phase"></span>
+                <span id="ai-clock" class="ai-clock" dir="ltr" aria-hidden="true"></span>
+              </div>
+              <span id="ai-live" class="sr-only" aria-live="polite"></span>
+              <p id="ai-slow" class="ai-slow" hidden></p>
               <p id="ai-notice" class="ai-notice" hidden></p>
               <div id="ai-text" class="ai-text" dir="auto" aria-live="polite"></div>
               <div class="ai-foot">
@@ -330,13 +396,27 @@
                 <input id="search" type="search" data-i18n-ph="res.search" data-i18n-aria="res.search" dir="auto" />
               </div>
               <select id="channel-filter" data-i18n-aria="res.filterAria"><option value=""></option></select>
-              <button id="export-btn" class="btn btn-primary" type="button" disabled>
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 20h14" /></svg>
-                <span data-i18n="res.export"></span>
-              </button>
+              <select id="time-filter" data-i18n-aria="res.timeAria">
+                <option value="" data-i18n="res.timeAll"></option>
+                <option value="1h" data-i18n="res.time1h"></option>
+                <option value="6h" data-i18n="res.time6h"></option>
+                <option value="24h" data-i18n="res.time24h"></option>
+              </select>
+              <select id="sort-order" data-i18n-aria="res.sortAria">
+                <option value="new" data-i18n="res.sortNew"></option>
+                <option value="old" data-i18n="res.sortOld"></option>
+              </select>
+              <div class="export-group">
+                <select id="export-scope" data-i18n-aria="export.scopeAria"></select>
+                <button id="export-btn" class="btn btn-primary" type="button" disabled>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 20h14" /></svg>
+                  <span data-i18n="res.export"></span>
+                </button>
+              </div>
             </div>
             <div class="results-sub">
               <div id="results-meta" class="results-meta muted small"></div>
+              <label class="switch switch-sm"><input id="hide-repeats" type="checkbox" /><span></span><em data-i18n="res.hideRepeats"></em></label>
               <div id="sel-bar" class="sel-bar" hidden>
                 <span id="sel-count" class="sel-count"></span>
                 <button id="sel-all" class="btn btn-link btn-sm" type="button" data-i18n="res.selectAll"></button>
@@ -358,12 +438,12 @@
     <dialog id="picker" class="picker">
       <form method="dialog" class="picker-inner">
         <div class="picker-head">
-          <h2 data-i18n="picker.title"></h2>
+          <h2 id="picker-title"></h2>
           <button class="icon-btn" value="close" data-i18n-aria="picker.close">✕</button>
         </div>
         <input id="picker-search" type="search" data-i18n-ph="picker.search" autocomplete="off" dir="auto" />
         <ul id="picker-list" class="picker-list"></ul>
-        <p class="muted small" data-i18n="picker.footer"></p>
+        <p id="picker-foot" class="muted small"></p>
       </form>
     </dialog>
 
@@ -415,12 +495,36 @@
           <p class="small" data-i18n-html="aiset.help"></p>
         </div>
 
+        <div class="field speed-field">
+          <span data-i18n="aiset.speed"></span>
+          <div class="segmented" role="radiogroup" data-i18n-aria="aiset.speed">
+            <button type="button" data-speed="fast" role="radio" data-i18n="aiset.fast"></button>
+            <button type="button" data-speed="balanced" role="radio" data-i18n="aiset.balanced"></button>
+            <button type="button" data-speed="thorough" role="radio" data-i18n="aiset.thorough"></button>
+          </div>
+          <p class="small muted" data-i18n="aiset.speedHint"></p>
+        </div>
+
         <p class="small muted" data-i18n="aiset.privacy"></p>
         <p id="ai-key-store" class="small muted"></p>
         <p class="form-error" role="alert" hidden></p>
         <div class="dialog-actions">
           <button id="ai-key-remove" class="btn btn-ghost" type="button" data-i18n="aiset.remove"></button>
           <button class="btn btn-primary" type="submit" data-i18n="aiset.save"></button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="history" class="picker">
+      <form method="dialog" class="picker-inner history-inner">
+        <div class="picker-head">
+          <h2 data-i18n="hist.title"></h2>
+          <button class="icon-btn" value="close" data-i18n-aria="picker.close">✕</button>
+        </div>
+        <ul id="history-list" class="picker-list history-list"></ul>
+        <div class="dialog-foot">
+          <p id="history-note" class="muted small"></p>
+          <button id="history-clear" class="btn btn-ghost btn-sm" type="button" data-i18n="hist.clear"></button>
         </div>
       </form>
     </dialog>

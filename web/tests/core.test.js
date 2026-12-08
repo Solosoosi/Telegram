@@ -2,10 +2,10 @@ import { beforeEach, describe, expect, it } from "vitest";
 import ExcelJS from "exceljs";
 import { setLang } from "../src/i18n.js";
 import { Collector } from "../src/collector.js";
-import { buildRecord, extractLinks, KeywordMatcher, messageLink, parseChannelRef } from "../src/core.js";
+import { buildRecord, collapseRepeats, extractLinks, KeywordMatcher, messageLink, parseChannelRef, repeatKey } from "../src/core.js";
 import { DemoService } from "../src/demo.js";
 import { buildWorkbook, excelLocalDate, safeSheetName } from "../src/excel.js";
-import { credentialsFileText, decryptJSON, encryptJSON, parseCredentialsFile, validateCredentials } from "../src/storage.js";
+import { credentialsFileText, decryptJSON, encryptJSON, mergeSettings, parseCredentialsFile, validateCredentials } from "../src/storage.js";
 
 // These tests check the English texts; Hebrew has its own tests (hebrew.test.js).
 beforeEach(() => setLang("en", { persist: false }));
@@ -43,6 +43,20 @@ describe("KeywordMatcher", () => {
   it("highlighter finds every keyword", () => {
     const m = new KeywordMatcher(["btc", "eth"]);
     expect([..."BTC and eth".matchAll(m.highlighter)].map((x) => x[0])).toEqual(["BTC", "eth"]);
+  });
+  it("leaves out messages with an excluded word, even when a keyword matches", () => {
+    const m = new KeywordMatcher(["bitcoin"], { exclude: ["Sponsored", "giveaway"] });
+    expect(m.test("Bitcoin rallies")).toEqual(["bitcoin"]);
+    expect(m.test("Bitcoin GIVEAWAY - join now")).toBeNull();
+    expect(m.test("sponsored: bitcoin wallet")).toBeNull();
+    expect(new KeywordMatcher([], { exclude: ["promo"] }).test("big promo")).toBeNull();
+    expect(new KeywordMatcher([], { exclude: ["promo"] }).test("real news")).toEqual([]);
+  });
+  it("exclusions follow the whole-word and case options", () => {
+    const m = new KeywordMatcher([], { exclude: ["ad"], wholeWord: true });
+    expect(m.test("an ad here")).toBeNull();
+    expect(m.test("already read")).toEqual([]);
+    expect(new KeywordMatcher([], { exclude: ["AD"], caseSensitive: true }).test("an ad")).toEqual([]);
   });
 });
 
@@ -90,10 +104,35 @@ describe("buildRecord", () => {
     expect(buildRecord(msg(""), channel(), new KeywordMatcher([]), "History")).toBeNull();
     expect(buildRecord(msg("x", { action: {} }), channel(), new KeywordMatcher([]), "History")).toBeNull();
   });
+  it("can skip forwarded messages", () => {
+    const fwd = msg("Big launch", { fwdFrom: { fromName: "Wire" } });
+    expect(buildRecord(fwd, channel(), new KeywordMatcher([], { skipForwarded: true }), "History")).toBeNull();
+    expect(buildRecord(msg("Big launch"), channel(), new KeywordMatcher([], { skipForwarded: true }), "History")).not.toBeNull();
+    expect(buildRecord(fwd, channel(), new KeywordMatcher([]), "History")).not.toBeNull();
+  });
   it("can match keywords inside links", () => {
     const m = msg("look", { entities: [{ className: "MessageEntityTextUrl", offset: 0, length: 4, url: "https://s/launch-news" }] });
     expect(buildRecord(m, channel(), new KeywordMatcher(["launch"]), "Live").matchedKeywords).toEqual(["launch"]);
     expect(buildRecord(m, channel(), new KeywordMatcher(["launch"], { searchInLinks: false }), "Live")).toBeNull();
+  });
+});
+
+describe("repeats", () => {
+  const r = (key, text, minute, channelId = "c1") => ({ key, text, channelId, postedAt: new Date(2026, 0, 1, 10, minute) });
+  it("ignores links, punctuation, case and niqqud when comparing", () => {
+    expect(repeatKey("BREAKING: Rocket alert in the north! https://t.me/x/1")).toBe(repeatKey("breaking - rocket alert in the north https://t.me/y/2"));
+    expect(repeatKey("שָׁלוֹם לכולם, חדשות הבוקר")).toBe(repeatKey("שלום לכולם חדשות הבוקר!!"));
+    expect(repeatKey("short")).toBe(""); // too short to call a repeat
+  });
+  it("keeps the first post and lists its later copies", () => {
+    const a = r("a", "Rocket alert in the north", 5, "c1");
+    const b = r("b", "rocket alert in the north!", 1, "c2");
+    const c = r("c", "Something else entirely here", 3);
+    const d = r("d", "ROCKET ALERT in the north", 9, "c1");
+    const { kept, repeats } = collapseRepeats([a, b, c, d]);
+    expect(kept).toEqual([b, c]); // input order, earliest copy kept
+    expect(repeats.get(b)).toEqual([a, d]);
+    expect(repeats.get(c)).toEqual([]);
   });
 });
 
@@ -140,6 +179,18 @@ describe("Collector with the demo service", () => {
     setTimeout(() => c.stop(), 300);
     await p;
     expect(c.stopped).toBe(true);
+  });
+
+  it("passes excluded words to the filter", async () => {
+    const c = new Collector(new DemoService({ historyDays: 5, perDay: 6 }));
+    const end = new Date(Date.now() - 1000);
+    const all = await new Collector(new DemoService({ historyDays: 5, perDay: 6 })).run({ channels: ["@marketpulse_demo"], keywords: [],
+      options: {}, start: new Date(end.getTime() - 4 * 86400e3), end, mode: "history" });
+    const word = all[0].text.split(/\s+/).find((w) => w.length > 4);
+    const recs = await c.run({ channels: ["@marketpulse_demo"], keywords: [], excludes: [word], options: {},
+      start: new Date(end.getTime() - 4 * 86400e3), end, mode: "history" });
+    expect(recs.length).toBeLessThan(all.length);
+    expect(recs.some((x) => x.text.toLowerCase().includes(word.toLowerCase()))).toBe(false);
   });
 
   it("rejects live mode with a past end date", async () => {
@@ -197,6 +248,23 @@ describe("storage", () => {
     const ini = credentialsFileText({ apiId: "12345", apiHash: "0123456789abcdef0123456789abcdef", phone: "+972 50-123-4567" });
     expect(parseCredentialsFile(ini)).toEqual({ apiId: "12345", apiHash: "0123456789abcdef0123456789abcdef", phone: "+972501234567" });
     expect(parseCredentialsFile('{"api_id": 1, "api_hash": "h", "phone": "+1"}')).toEqual({ apiId: "1", apiHash: "h", phone: "+1" });
+  });
+  it("upgrades settings saved by older versions", () => {
+    const s = mergeSettings({ channels: ["@a"], daily: { enabled: true, time: "07:30", send: false }, ai: { lang: "en" } });
+    expect(s.daily.times).toEqual(["07:30"]);
+    expect(s.daily).not.toHaveProperty("time");
+    expect(s.daily).toMatchObject({ enabled: true, send: false, days: [0, 1, 2, 3, 4, 5, 6], style: "topics", target: "" });
+    expect(s.ai).toMatchObject({ lang: "en", style: "topics", speed: "balanced" });
+    expect(s.view).toEqual({ sort: "new", hideRepeats: false, time: "", exportScope: "all" });
+    expect(s.excludes).toEqual([]);
+    expect(s.options.skipForwarded).toBe(false);
+    expect(s.channels).toEqual(["@a"]);
+  });
+  it("repairs broken schedule values", () => {
+    const s = mergeSettings({ daily: { times: ["bad", "18:15"], days: [9, "x"] } });
+    expect(s.daily.times).toEqual(["18:15"]);
+    expect(s.daily.days).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    expect(mergeSettings(null).daily.times).toEqual(["08:00"]);
   });
   it("validates credentials", () => {
     expect(validateCredentials({ apiId: "12345", apiHash: "0123456789abcdef0123456789abcdef", phone: "+972501234567" })).toEqual([]);

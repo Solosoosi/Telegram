@@ -1,4 +1,5 @@
 // Credentials & settings storage. Nothing here ever leaves the browser.
+import { ALL_DAYS } from "./daily.js";
 import { t } from "./i18n.js";
 //
 // - "Remember on this device": credentials + login session are encrypted with a passphrase
@@ -101,26 +102,53 @@ export const DEFAULT_SETTINGS = {
   channels: [],
   labels: {},
   keywords: [],
-  options: { match: "any", caseSensitive: false, wholeWord: false, searchInLinks: true },
+  excludes: [], // messages with any of these words are left out
+  options: { match: "any", caseSensitive: false, wholeWord: false, searchInLinks: true, skipForwarded: false },
   mode: "both",
   pollSeconds: 30,
-  ai: { lang: "he", length: "medium", provider: "", geminiModel: "", geminiResolved: "" },
-  daily: { enabled: false, time: "08:00", send: true, excel: false, ai: true, enabledAt: null },
+  notify: { live: false },
+  view: { sort: "new", hideRepeats: false, time: "", exportScope: "all" },
+  ai: { lang: "he", length: "medium", style: "topics", speed: "balanced", provider: "", geminiModel: "", geminiResolved: "" },
+  daily: {
+    enabled: false, times: ["08:00"], days: ALL_DAYS, style: "topics", length: "medium",
+    ai: true, send: true, target: "", targetTitle: "", excel: false, notify: false, enabledAt: null,
+  },
 };
+
+const list = (v, fallback) => (Array.isArray(v) ? v : fallback);
+
+/** Saved settings merged over the defaults (older saved versions keep working). */
+export function mergeSettings(saved) {
+  const s = saved && typeof saved === "object" ? saved : {};
+  const d = structuredClone(DEFAULT_SETTINGS);
+  const daily = { ...d.daily, ...(s.daily || {}) };
+  // Before several report times were possible, there was a single "time".
+  if (!Array.isArray(s.daily?.times) && typeof s.daily?.time === "string") daily.times = [s.daily.time];
+  delete daily.time;
+  daily.times = list(daily.times, d.daily.times).filter((x) => /^\d{1,2}:\d{2}$/.test(x));
+  if (!daily.times.length) daily.times = [...d.daily.times];
+  daily.days = list(daily.days, ALL_DAYS).filter((x) => ALL_DAYS.includes(x));
+  if (!daily.days.length) daily.days = [...ALL_DAYS];
+  return {
+    ...d,
+    ...s,
+    channels: list(s.channels, d.channels),
+    keywords: list(s.keywords, d.keywords),
+    excludes: list(s.excludes, d.excludes),
+    options: { ...d.options, ...(s.options || {}) },
+    notify: { ...d.notify, ...(s.notify || {}) },
+    view: { ...d.view, ...(s.view || {}) },
+    ai: { ...d.ai, ...(s.ai || {}) },
+    daily,
+  };
+}
 
 export const settingsStore = {
   load() {
     try {
-      const s = JSON.parse(safeGet(localStorage, SETTINGS_KEY) || "{}");
-      return {
-        ...structuredClone(DEFAULT_SETTINGS),
-        ...s,
-        options: { ...DEFAULT_SETTINGS.options, ...(s.options || {}) },
-        ai: { ...DEFAULT_SETTINGS.ai, ...(s.ai || {}) },
-        daily: { ...DEFAULT_SETTINGS.daily, ...(s.daily || {}) },
-      };
+      return mergeSettings(JSON.parse(safeGet(localStorage, SETTINGS_KEY) || "{}"));
     } catch {
-      return structuredClone(DEFAULT_SETTINGS);
+      return mergeSettings({});
     }
   },
   save: (s) => safeSet(localStorage, SETTINGS_KEY, JSON.stringify(s)),
@@ -179,4 +207,22 @@ export const dailyStore = {
     }
   },
   save: (d) => safeSet(localStorage, DAILY_KEY, JSON.stringify(d)),
+  clear: () => safeRemove(localStorage, DAILY_KEY),
+};
+
+// ---------------------------------------------------------------- summary history
+// The last summaries and daily reports, on this device only (cleared on log out).
+const HISTORY_KEY = "tgscraper.history.v1";
+export const HISTORY_MAX = 20;
+export const historyStore = {
+  load() {
+    try {
+      const a = JSON.parse(safeGet(localStorage, HISTORY_KEY) || "[]");
+      return Array.isArray(a) ? a.filter((x) => x && typeof x.text === "string") : [];
+    } catch {
+      return [];
+    }
+  },
+  save: (items) => safeSet(localStorage, HISTORY_KEY, JSON.stringify(items.slice(0, HISTORY_MAX))),
+  clear: () => safeRemove(localStorage, HISTORY_KEY),
 };
